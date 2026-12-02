@@ -66,7 +66,7 @@ Loads a frame range of a video file as a VIDEO (with the audio of that range) an
 
 | Input | Type | Description |
 | --- | --- | --- |
-| `file` | COMBO | Video file in the ComfyUI `input` directory (MP4, WEBM, MKV, MOV, AVI, …). Upload with the panel's button or drop a file onto the preview. A new node starts blank. |
+| `file` | COMBO | Video file in the ComfyUI `input` directory (MP4, WEBM, MKV, MOV, AVI, …). Upload with the panel's button or drop a file onto the preview. Uploads go through ComfyUI's request size limit (100 MB unless the server was started with `--max-upload-size`); a file over it is refused and the panel says what to do instead: copy the file into the `input` folder and press R, or raise the limit. A file placed in `input` directly has no size limit. A new node starts blank. |
 | `start_frame` | INT | First frame of the range, counting from 0. |
 | `end_frame` | INT | The frame the range stops **before**; it is not included. `0` means the end of the file. |
 | `crop_x`, `crop_y` | INT | Top-left corner of the crop box in pixels. |

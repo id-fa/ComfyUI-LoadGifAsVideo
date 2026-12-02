@@ -42,6 +42,22 @@ const WAVE_TRACK_HEIGHT = 64 // the track's height while it carries the waveform
 const WAVE_BINS = 2048
 const WAVE_COLOR = "#9aa4b1"
 
+const MB = 1024 * 1024
+const DEFAULT_UPLOAD_LIMIT_MB = 100 // ComfyUI's --max-upload-size default
+
+// What to tell someone whose upload ran into ComfyUI's request size limit.
+// `limit` is the server's own figure in bytes when the 413 carried one; `sure`
+// is false when the limit is only the likely reason (the connection dropped).
+function uploadLimitAdvice(file, limit, sure) {
+  const mb = (n) => (n >= 10 * MB ? Math.round(n / MB) : (n / MB).toFixed(1))
+  const cap = limit ? `${mb(limit)} MB` : `${DEFAULT_UPLOAD_LIMIT_MB} MB unless changed`
+  return (
+    `Upload failed: "${file.name}" (${mb(file.size)} MB) is ${sure ? "" : "probably "}over ComfyUI's upload limit (${cap}). ` +
+    `Copy the file into ComfyUI's input folder and press R to refresh the file list, ` +
+    `or restart ComfyUI with a higher --max-upload-size (in MB).`
+  )
+}
+
 const ASPECTS = [
   ["Free", 0],
   ["Original", -1],
@@ -73,6 +89,7 @@ const STYLE = `
 .lgav-root input.lgav-small { width:48px; }
 .lgav-root input[type=range] { width:60px; padding:0; border:none; background:none; accent-color:${ACCENT}; cursor:pointer; }
 .lgav-root input[type=range]:disabled { opacity:.45; cursor:default; }
+.lgav-row .lgav-status.lgav-wrap { white-space:normal; overflow:visible; user-select:text; }
 .lgav-muted { color:#888; }
 .lgav-accent { color:${ACCENT}; }
 .lgav-error { color:#ff6b6b; }
@@ -715,7 +732,24 @@ class TrimPanel {
     try {
       const body = new FormData()
       body.append("image", file)
-      const resp = await api.fetchApi("/upload/image", { method: "POST", body })
+      let resp
+      try {
+        resp = await api.fetchApi("/upload/image", { method: "POST", body })
+      } catch (err) {
+        // The server answers 413 without reading the rest of the body, and a
+        // browser still sending it can report that as a dropped connection
+        // instead of a response. Past the default limit that is the likely cause.
+        if (file.size > DEFAULT_UPLOAD_LIMIT_MB * MB) err.advice = uploadLimitAdvice(file, 0, false)
+        throw err
+      }
+      if (resp.status === 413) {
+        // aiohttp: "Maximum request body size N exceeded, actual body size M"
+        const text = await resp.text().catch(() => "")
+        const limit = Number(/Maximum request body size (\d+)/.exec(text)?.[1]) || 0
+        const err = new Error("413 Request Entity Too Large")
+        err.advice = uploadLimitAdvice(file, limit, true)
+        throw err
+      }
       if (resp.status !== 200) throw new Error(`${resp.status} ${resp.statusText}`)
       const data = await resp.json()
       const name = data.subfolder ? `${data.subfolder}/${data.name}` : data.name
@@ -729,7 +763,8 @@ class TrimPanel {
       }
     } catch (err) {
       console.error("[LoadVideoTrim] upload failed", err)
-      this.setStatus(`Upload failed: ${err.message || err}`, true)
+      if (err.advice) this.setStatus(err.advice, true, true)
+      else this.setStatus(`Upload failed: ${err.message || err}`, true)
     } finally {
       ui.upload.disabled = false
       ui.upload.textContent = "Upload"
@@ -1270,9 +1305,12 @@ class TrimPanel {
 
   // ---- loop assist ---------------------------------------------------------
 
-  setStatus(text, error = false) {
+  // `wrap` lets a message that carries instructions run over several lines
+  // instead of being cut off with an ellipsis like the one-line statuses.
+  setStatus(text, error = false, wrap = false) {
     this.ui.status.textContent = text
     this.ui.status.classList.toggle("lgav-error", error)
+    this.ui.status.classList.toggle("lgav-wrap", wrap)
   }
 
   // Everything that says "a search is running": the root class drives the
