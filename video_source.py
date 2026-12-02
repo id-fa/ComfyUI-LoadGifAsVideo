@@ -861,3 +861,100 @@ def decode_audio(path, start_time, duration):
         "waveform": torch.from_numpy(np.ascontiguousarray(waveform)).unsqueeze(0),
         "sample_rate": sample_rate,
     }
+
+
+# Columns of the waveform the panel draws. The route's default is wider than
+# any node is likely to be on screen; the panel folds it down to its own pixels.
+WAVEFORM_BINS = 2048
+MAX_WAVEFORM_BINS = 8192
+
+
+def audio_peaks(path, start_time, duration, bins=WAVEFORM_BINS):
+    """Min/max of the audio in `bins` equal slices of `[start_time, start_time + duration)`.
+
+    This is what the panel draws under the timeline, so the window is the one
+    the track spans (first frame to last, on the container's clock) and bin `i`
+    sits under the frames of the same time. The track is decoded once and
+    folded into the bins as it streams, so a long file never holds its
+    waveform in memory. Peaks are taken across channels and returned as int8
+    (-127..127), which is all a few dozen pixels of height can show. None when
+    there is no usable audio.
+    """
+    bins = max(1, min(int(bins), MAX_WAVEFORM_BINS))
+    if not duration > 0:
+        return None
+    low = np.zeros(bins, dtype=np.float32)
+    high = np.zeros(bins, dtype=np.float32)
+    try:
+        with av.open(path) as container:
+            stream = _decodable_audio_stream(container)
+            if stream is None:
+                return None
+            stream.thread_type = "AUTO"
+            sample_rate = int(stream.sample_rate or 0)
+            if sample_rate <= 0:
+                return None
+            channels = 0
+            resampler = av.audio.resampler.AudioResampler(format="fltp")
+            scale = bins / (duration * sample_rate)  # bins per sample
+            following = 0  # where a frame without a timestamp is taken to start
+            done = False
+            for packet in container.demux(stream):
+                try:
+                    frames = packet.decode()
+                except InvalidDataError:
+                    continue
+                for frame in frames:
+                    for resampled in resampler.resample(frame):
+                        samples = resampled.to_ndarray()
+                        count = samples.shape[-1]
+                        if count == 0:
+                            continue
+                        channels = int(samples.shape[0])
+                        t0 = resampled.time
+                        first = (
+                            following
+                            if t0 is None
+                            else int(round((t0 - start_time) * sample_rate))
+                        )
+                        following = first + count
+                        if first * scale >= bins:
+                            done = True
+                            break
+                        cells = np.floor(
+                            (first + np.arange(count, dtype=np.int64)) * scale
+                        ).astype(np.int64)
+                        keep = (cells >= 0) & (cells < bins)
+                        if not keep.any():
+                            continue
+                        cells = cells[keep]
+                        # `cells` never decreases, so each bin is one run and
+                        # `reduceat` over the run starts folds it in one call.
+                        starts = np.flatnonzero(np.diff(cells, prepend=cells[0] - 1))
+                        which = cells[starts]
+                        low[which] = np.minimum(
+                            low[which],
+                            np.minimum.reduceat(samples.min(axis=0)[keep], starts),
+                        )
+                        high[which] = np.maximum(
+                            high[which],
+                            np.maximum.reduceat(samples.max(axis=0)[keep], starts),
+                        )
+                    if done:
+                        break
+                if done:
+                    break
+    except FFmpegError as exc:
+        logging.warning("Audio could not be read from '%s': %s", path, exc)
+        return None
+
+    def quantized(values):
+        return np.round(np.clip(values, -1.0, 1.0) * 127).astype(np.int8).tolist()
+
+    return {
+        "bins": bins,
+        "low": quantized(low),
+        "high": quantized(high),
+        "sample_rate": sample_rate,
+        "channels": channels,
+    }

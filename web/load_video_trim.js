@@ -37,6 +37,10 @@ const METRICS = [
   ["motion", "motion-weighted"],
 ]
 const HANDLE_GRAB = 8 // px either side of a range handle that grabs it
+const TRACK_HEIGHT = 28
+const WAVE_TRACK_HEIGHT = 64 // the track's height while it carries the waveform
+const WAVE_BINS = 2048
+const WAVE_COLOR = "#9aa4b1"
 
 const ASPECTS = [
   ["Free", 0],
@@ -67,6 +71,8 @@ const STYLE = `
   font:inherit; padding:1px 4px; height:20px; box-sizing:border-box; }
 .lgav-root input[type=number] { width:62px; text-align:right; }
 .lgav-root input.lgav-small { width:48px; }
+.lgav-root input[type=range] { width:60px; padding:0; border:none; background:none; accent-color:${ACCENT}; cursor:pointer; }
+.lgav-root input[type=range]:disabled { opacity:.45; cursor:default; }
 .lgav-muted { color:#888; }
 .lgav-accent { color:${ACCENT}; }
 .lgav-error { color:#ff6b6b; }
@@ -100,8 +106,12 @@ const STYLE = `
 .lgav-ruler span { position:absolute; top:0; transform:translateX(-50%); white-space:nowrap; }
 .lgav-ruler span:first-child { transform:none; }
 .lgav-ruler span:last-child { transform:translateX(-100%); }
-.lgav-track { position:relative; height:28px; background:#0f0f0f; border-radius:4px; cursor:pointer;
+.lgav-track { position:relative; height:${TRACK_HEIGHT}px; background:#0f0f0f; border-radius:4px; cursor:pointer;
   box-shadow:inset 0 1px 3px rgba(0,0,0,.6); overflow:hidden; touch-action:none; }
+.lgav-track.lgav-waveon { height:${WAVE_TRACK_HEIGHT}px; }
+.lgav-wave { position:absolute; inset:0; width:100%; height:100%; display:none; pointer-events:none; }
+.lgav-waveon .lgav-wave { display:block; }
+.lgav-wavenote { position:absolute; left:6px; bottom:2px; font-size:10px; color:#999; pointer-events:none; }
 .lgav-fill { position:absolute; top:0; bottom:0; background:${ACCENT}33; pointer-events:none; }
 .lgav-marker { position:absolute; top:0; bottom:0; width:2px; margin-left:-1px; background:${MATCH}; opacity:.85; pointer-events:none; }
 .lgav-marker.lgav-query { background:#fff; }
@@ -182,6 +192,10 @@ class TrimPanel {
     this.playing = false
     this.imageMode = false
     this.cropOn = false
+    this.waveOn = false
+    this.soundOn = false
+    this.volume = 1 // preview only; the node's audio output is never scaled
+    this.wave = null // { key, data | error } for the file the waveform was asked for
     this.aspect = 0
     this.results = null
     this.query = null
@@ -309,6 +323,9 @@ class TrimPanel {
       metric: this.metric,
       blur: this.blur,
       cropOn: this.cropOn,
+      waveOn: this.waveOn,
+      soundOn: this.soundOn,
+      volume: this.volume,
       aspect: this.aspect,
     }
   }
@@ -332,6 +349,12 @@ class TrimPanel {
     this.blur = clamp(Math.round(Number(p.blur) || 0), 0, 4)
     this.ui.blur.value = this.blur
     this.cropOn = !!p.cropOn
+    this.waveOn = !!p.waveOn
+    this.soundOn = !!p.soundOn
+    this.ui.video.muted = !this.soundOn
+    this.volume = p.volume == null ? 1 : clamp(Number(p.volume) || 0, 0, 1)
+    this.ui.video.volume = this.volume
+    this.ui.volume.value = String(Math.round(this.volume * 100))
     this.aspect = Number(p.aspect) || 0
     this.ui.matchFrames.value = this.matchFrames
     this.ui.similarity.value = this.similarity
@@ -377,7 +400,30 @@ class TrimPanel {
       },
     })
     ui.upload = el("button", { text: "Upload", title: "Upload a video to the input directory", onclick: () => ui.fileInput.click() })
-    ui.info = el("span", { class: "lgav-grow lgav-muted", text: "No file" })
+    // Basis 0, not the text's own width: the row wraps on the sum of its items'
+    // bases, and the info line is the one item that can simply be cut short.
+    ui.info = el("span", { class: "lgav-grow lgav-muted", style: { flex: "1 1 0" }, text: "No file" })
+    // Sound and volume sit in the toolbar: the transport row has no room left
+    // at the node's minimum width. The preview is muted until asked: a node that makes noise the moment
+    // Space is pressed is a surprise. Playback always starts from a click or a
+    // key, so the browser's autoplay rule never blocks the unmuted case.
+    ui.sound = el("button", { text: "🔇", onclick: () => this.toggleSound() })
+    ui.volume = el("input", { type: "range", min: "0", max: "100", step: "1", value: "100" })
+    // Moving the slider is asking to hear something, so it also unmutes.
+    ui.volume.addEventListener("input", () => {
+      this.volume = clamp(Number(ui.volume.value) / 100, 0, 1)
+      this.ui.video.volume = this.volume
+      if (!this.soundOn && this.volume > 0) this.toggleSound()
+      else this.refreshTransport()
+      this.save()
+    })
+    ui.volume.addEventListener("keydown", (e) => e.stopPropagation())
+    ui.volume.addEventListener("pointerdown", (e) => e.stopPropagation())
+    ui.waveBtn = el("button", {
+      text: "Wave",
+      title: "Show the audio waveform on the timeline (scaled to the file's loudest peak)",
+      onclick: () => this.toggleWave(),
+    })
     ui.cropBtn = el("button", { text: "Crop", title: "Show the crop box on the preview", onclick: () => this.toggleCrop() })
     ui.aspect = el("select", { title: "Lock the crop box to an aspect ratio" })
     for (const [label, v] of ASPECTS) ui.aspect.appendChild(el("option", { value: String(v), text: label }))
@@ -404,7 +450,7 @@ class TrimPanel {
       ui.cropH,
       ui.cropClear,
     ])
-    root.appendChild(el("div", { class: "lgav-row" }, [ui.upload, ui.fileInput, ui.info, ui.cropTools, ui.cropBtn]))
+    root.appendChild(el("div", { class: "lgav-row" }, [ui.upload, ui.fileInput, ui.info, ui.cropTools, ui.sound, ui.volume, ui.waveBtn, ui.cropBtn]))
 
     // Preview
     ui.video = el("video", { preload: "metadata", playsinline: "", muted: "" })
@@ -419,7 +465,10 @@ class TrimPanel {
     ui.preview = el("div", { class: "lgav-preview" }, [ui.video, ui.still, ui.empty, ui.crop, ui.drop])
     this.bindDrop(ui.preview)
     root.appendChild(ui.preview)
-    this.resizeObserver = new ResizeObserver(() => this.refreshCrop())
+    this.resizeObserver = new ResizeObserver(() => {
+      this.refreshCrop()
+      this.drawWave()
+    })
     this.resizeObserver.observe(ui.preview)
 
     // Transport
@@ -455,8 +504,14 @@ class TrimPanel {
     ui.hStart = el("div", { class: "lgav-rhandle" })
     ui.hEnd = el("div", { class: "lgav-rhandle" })
     ui.playhead = el("div", { class: "lgav-playhead" })
-    ui.track = el("div", { class: "lgav-track", title: "Click or drag to scrub; mouse wheel steps one frame (Shift: ten)" }, [ui.fill, ui.markers, ui.hStart, ui.hEnd, ui.playhead])
+    // The waveform is the track's own background rather than a strip of its
+    // own: it then shares the track's frame-to-pixel mapping, and the range
+    // band, the handles, the playhead and the wheel all work across it.
+    ui.wave = el("canvas", { class: "lgav-wave" })
+    ui.waveNote = el("span", { class: "lgav-wavenote" })
+    ui.track = el("div", { class: "lgav-track", title: "Click or drag to scrub; mouse wheel steps one frame (Shift: ten)" }, [ui.wave, ui.fill, ui.markers, ui.hStart, ui.hEnd, ui.playhead, ui.waveNote])
     this.bindTrack(ui.track)
+    this.resizeObserver.observe(ui.track)
     ui.rangeLabel = el("div", { class: "lgav-row lgav-muted", style: { minHeight: "16px" } })
     root.appendChild(el("div", { class: "lgav-timeline" }, [ui.ruler, ui.track, ui.rangeLabel]))
 
@@ -698,6 +753,7 @@ class TrimPanel {
     }
     this.loadedFile = name
     this.info = null
+    this.wave = null
     this.imageMode = false
     if (this.busy) this.setBusy(false)
     this.abort?.abort()
@@ -769,6 +825,95 @@ class TrimPanel {
     return api.apiURL(`${ROUTE}/frame?file=${encodeURIComponent(this.file)}&frame=${frame}&size=${size}${v}${c}`)
   }
 
+  // ---- waveform ------------------------------------------------------------
+
+  toggleWave() {
+    this.waveOn = !this.waveOn
+    this.saveNow()
+    this.refreshWave()
+    // The taller track needs room; grow the node rather than squeeze the preview.
+    const node = this.node
+    const [, h] = node.computeSize()
+    if (this.waveOn && node.size[1] < h) node.setSize([node.size[0], h])
+    node.graph?.setDirtyCanvas(true, true)
+  }
+
+  // Shows or hides the waveform and, when shown, fetches it once per file.
+  refreshWave() {
+    const ui = this.ui
+    ui.waveBtn.classList.toggle("lgav-on", this.waveOn)
+    ui.track.classList.toggle("lgav-waveon", this.waveOn)
+    let note = ""
+    let loading = false
+    if (this.waveOn && this.info) {
+      const key = `${this.loadedFile}|${this.info.key}`
+      if (this.wave?.key !== key) this.fetchWave(key)
+      const w = this.wave
+      loading = !w.data && !w.error
+      if (w.error) note = `waveform: ${w.error}`
+      else if (loading) note = "reading audio…"
+      else if (!w.data.audio) note = "no audio track"
+    }
+    ui.waveNote.textContent = note
+    ui.waveNote.classList.toggle("lgav-spinner", loading)
+    this.drawWave()
+  }
+
+  async fetchWave(key) {
+    const name = this.loadedFile
+    const wave = (this.wave = { key, data: null, error: null })
+    try {
+      const resp = await api.fetchApi(
+        `${ROUTE}/waveform?file=${encodeURIComponent(name)}&bins=${WAVE_BINS}&v=${encodeURIComponent(this.info.key)}`
+      )
+      const data = await resp.json()
+      if (!resp.ok) throw new Error(data.error || resp.statusText)
+      wave.data = data
+    } catch (err) {
+      console.error("[LoadVideoTrim] waveform failed", err)
+      wave.error = err.message || String(err)
+    }
+    if (this.wave === wave) this.refreshWave()
+  }
+
+  drawWave() {
+    const ui = this.ui
+    const canvas = ui.wave
+    const cw = ui.track.clientWidth
+    const ch = ui.track.clientHeight
+    if (!this.waveOn || !cw || !ch) return
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const W = Math.round(cw * dpr)
+    const H = Math.round(ch * dpr)
+    if (canvas.width !== W || canvas.height !== H) {
+      canvas.width = W
+      canvas.height = H
+    }
+    const g = canvas.getContext("2d")
+    g.clearRect(0, 0, W, H)
+    const d = this.wave?.data
+    if (!d?.audio) return
+    const n = d.bins
+    // Scaled to the file's own peak, so a quiet track is still readable; the
+    // floor keeps a track that is nothing but noise from filling the height.
+    let peak = 8
+    for (let i = 0; i < n; i++) peak = Math.max(peak, -d.low[i], d.high[i])
+    const mid = H / 2
+    const amp = (mid - 1) / peak
+    g.fillStyle = WAVE_COLOR
+    for (let x = 0; x < W; x++) {
+      const a = Math.min(n - 1, Math.floor((x * n) / W))
+      const b = Math.min(n, Math.max(a + 1, Math.floor(((x + 1) * n) / W)))
+      let lo = 0
+      let hi = 0
+      for (let i = a; i < b; i++) {
+        if (d.low[i] < lo) lo = d.low[i]
+        if (d.high[i] > hi) hi = d.high[i]
+      }
+      g.fillRect(x, mid - hi * amp, 1, Math.max(1, (hi - lo) * amp))
+    }
+  }
+
   // ---- playhead ------------------------------------------------------------
 
   seek(frame, force = false) {
@@ -784,6 +929,13 @@ class TrimPanel {
     }
     this.refreshPlayhead()
     this.save()
+  }
+
+  toggleSound() {
+    this.soundOn = !this.soundOn
+    this.ui.video.muted = !this.soundOn
+    this.saveNow()
+    this.refreshTransport()
   }
 
   togglePlay() {
@@ -1285,6 +1437,7 @@ class TrimPanel {
     this.refreshCrop()
     this.renderResults()
     this.refreshThumbs()
+    this.refreshWave()
   }
 
   refreshTransport() {
@@ -1293,6 +1446,16 @@ class TrimPanel {
     ui.play.textContent = this.playing ? "❚❚" : "▶"
     ui.play.disabled = !ok || this.imageMode
     ui.play.title = this.imageMode ? "This container cannot be played by the browser; step through frames instead" : "Play / pause the range (Space)"
+    ui.sound.textContent = this.soundOn ? "🔊" : "🔇"
+    ui.sound.classList.toggle("lgav-on", this.soundOn)
+    ui.sound.disabled = !ok || this.imageMode
+    ui.sound.title = this.imageMode
+      ? "This container cannot be played by the browser, so there is no sound to preview"
+      : this.soundOn
+        ? "Preview sound is on; click to mute"
+        : "Preview is muted; click to hear the audio while the range plays"
+    ui.volume.disabled = !ok || this.imageMode
+    ui.volume.title = `Preview volume ${Math.round(this.volume * 100)}% — the preview only; the audio the node outputs is unchanged`
     ui.search.disabled = !ok || this.busy
     ui.search.textContent = this.busy ? "Searching…" : "Find similar"
     ui.setStart.disabled = ui.setEnd.disabled = !ok
@@ -1378,6 +1541,7 @@ class TrimPanel {
     this.configuring = true
     try {
       this.restore()
+      this.refreshWave()
       this.onFileChanged(false)
       this.onSpeedChanged()
     } finally {
@@ -1407,7 +1571,7 @@ app.registerExtension({
 
     const widget = node.addDOMWidget("trim_panel", "LGAV_TRIM", panel.root, {
       hideOnZoom: false,
-      getMinHeight: () => PANEL_MIN_HEIGHT,
+      getMinHeight: () => PANEL_MIN_HEIGHT + (panel.waveOn ? WAVE_TRACK_HEIGHT - TRACK_HEIGHT : 0),
       getValue: () => "",
       setValue: () => {},
     })

@@ -79,10 +79,13 @@ Loads a frame range of a video file as a VIDEO (with the audio of that range) an
 | `images` | IMAGE | The same frames as an image batch. |
 | `fps` | FLOAT | The file's frame rate — the one `video` carries. `speed` does not change it. |
 | `width`, `height` | INT | Size of the frames as emitted, i.e. after the crop. |
+| `audio` | AUDIO | The audio of the range on its own — the same audio `video` carries, without a `Get Video Components` hop. Empty when the file has no audio track or `speed` is not `1`. |
 
 **`end_frame` is exclusive, and that is the point.** The range is `start_frame <= frame < end_frame`. When the loop assist finds that frame 340 looks like frame 100, set `start_frame = 100` and `end_frame = 340`: the output is frames 100–339, and looping it jumps from 339 back to 100, which is what 340 looked like. An inclusive end would show that picture twice at the seam. The panel's two thumbnails show exactly these two frames — `Start` and `End (excluded, loop returns here)`, cropped the way the node will cut them — so a seamless loop is one where they look the same.
 
 **The panel.** The timeline shows the range as a blue band with a handle at each end, the playhead in red, and search hits in orange. Click or drag anywhere on it to move the playhead (the mouse wheel over the bar steps one frame, ten with `Shift`; elsewhere it still zooms the graph), drag the handles to move the range, or use the buttons and keys: `←` / `→` step one frame (`Shift` for ten), `Home` / `End` jump to the range ends, `Space` plays the range in a loop, `[` and `]` set `start_frame` / `end_frame` to the playhead. `Crop` shows the crop box on the preview; drag its edges or corners, or move it, pick an aspect ratio, or type a size. Everything the panel does lands in the ordinary widgets above it, and typing into those moves the panel.
+
+**Waveform.** `Wave` draws the file's audio waveform into the timeline bar, which grows taller to hold it; it is off by default and the choice is saved with the workflow. The waveform lies under the same frames it sounds with, so the range band, the handles and the playhead read directly against it — which is what makes it useful for cutting on a beat or a line of speech rather than on a picture. It is scaled to the file's loudest peak, so a quiet track is still readable. The audio is read once when the waveform is first shown (a long file takes a few seconds); a file without an audio track says so. The speaker button in the panel's top row turns the preview's sound on (it is muted by default, and the choice is saved too), and the slider beside it sets the preview's volume — the preview's only, the audio the node outputs is never scaled; the sound follows `speed`'s magnitude like the picture, and is unavailable when the browser cannot play the container.
 
 **Loop assist.** Scrub to the frame you want the loop to start (or end) on and press `Find similar`. Every frame whose picture matches it at least `similarity %` is listed with its frame number, time and score, and marked on the timeline; the query frame itself heads the list, so one click brings you back to it after looking at the candidates. Click an entry to jump there and look at it; `start` / `end` on the entry set the range once you have decided. Two settings:
 
@@ -100,7 +103,7 @@ The scores of anything worth considering sit in a narrow band just under 100 (on
 
 **`speed` is frames, not a frame rate.** The file's rate is reported unchanged on `fps` and carried by `video`, so a speed change has to be expressed in the frames themselves: at `2` the node emits every other frame of the range, at `0.5` every frame twice, at `1.5` two frames of every three — the same stepping `Loop Video` uses for its `images` output, `round(count / |speed|)` frames in all. A negative value walks that sequence from the end of the range back to its start, so `-1` is the range reversed frame for frame. The panel previews the magnitude (the browser cannot play backwards) and its range label says what will come out. Audio is kept only at exactly `1`: with the frame rate fixed, anything else would need the waveform resampled or reversed to stay in step, and no audio beats wrong audio.
 
-**Audio** is cut to the same range. **Length** is deliberately not here — hand the output to `Loop Video` for that. The range is capped at 10000 frames, and so is the output after `speed` (a slow speed on a long range can hit it first).
+**Audio** is cut to the same range, and comes out both inside `video` and on the `audio` output. **Length** is deliberately not here — hand the output to `Loop Video` for that. The range is capped at 10000 frames, and so is the output after `speed` (a slow speed on a long range can hit it first).
 
 ### Save as GIF
 
@@ -485,10 +488,13 @@ The quantizers and dithering filters are clean-room implementations written from
 | `images` | IMAGE | 同じフレームの画像バッチ。 |
 | `fps` | FLOAT | ファイルのフレームレート。`video` が持つレートと同じで、`speed` では変わりません。 |
 | `width`, `height` | INT | 出力フレームのサイズ、つまりクロップ後の値。 |
+| `audio` | AUDIO | 範囲のオーディオ単体。`video` が持つものと同じで、`Get Video Components` を挟まずに取り出せます。ファイルにオーディオトラックがない場合と、`speed` が `1` 以外の場合は空です。 |
 
 **`end_frame` は範囲に含まれず、それが狙いです。** 範囲は `start_frame <= frame < end_frame` です。ループアシストでフレーム 340 がフレーム 100 と同じ絵だと分かったら、`start_frame = 100`、`end_frame = 340` にします。出力はフレーム 100〜339 になり、ループ再生では 339 から 100 に戻ります。100 は 340 と同じ絵なので継ぎ目が出ません。終端を含める方式だと、継ぎ目で同じ絵が 2 回表示されてしまいます。パネルの 2 枚のサムネイルはまさにこの 2 フレーム、`Start` と `End (excluded, loop returns here)` を、ノードが切り出すのと同じクロップで表示するので、両者が同じに見えればループは滑らかです。
 
 **パネル。** タイムラインには範囲が青い帯と両端のハンドル、再生ヘッドが赤、検索結果がオレンジで表示されます。クリックやドラッグで再生ヘッドを動かし（バーの上ではマウスホイールで 1 フレームずつ、`Shift` で 10 フレームずつ移動します。バー以外ではこれまで通りグラフのズームです）、ハンドルのドラッグで範囲を変えられます。ボタンとキーでも操作できます: `←` / `→` で 1 フレーム移動（`Shift` で 10 フレーム）、`Home` / `End` で範囲の両端へ、`Space` で範囲をループ再生、`[` と `]` で再生ヘッド位置を `start_frame` / `end_frame` に設定。`Crop` を押すとプレビューにクロップ枠が出ます。辺や角をドラッグして拡縮、枠の内側をドラッグして移動、アスペクト比の固定やサイズの直接入力もできます。パネルでの操作はすべて上のウィジェットの値に反映され、ウィジェットに数値を入力すればパネル側も動きます。
+
+**波形。** `Wave` を押すと、ファイルの音声波形がタイムラインのバーの中に描かれます（バーはその分だけ高くなります）。既定ではオフで、オン / オフはワークフローに保存されます。波形はその音が鳴るフレームの真下に来るので、範囲の帯・ハンドル・再生ヘッドをそのまま波形と見比べられます。絵ではなく拍やセリフの切れ目で切りたいときのための表示です。高さはファイル内の最大ピークに合わせて正規化するので、音量の小さいトラックでも読み取れます。オーディオは最初に波形を表示したときに一度だけ読み込みます（長いファイルでは数秒かかります）。オーディオトラックのないファイルではその旨が表示されます。パネル上段のスピーカーボタンで、プレビューの音声をオンにできます（既定はミュートで、この設定も保存されます）。隣のスライダーはプレビューの音量で、プレビューにだけ効き、ノードが出力するオーディオには影響しません。音は映像と同じく `speed` の絶対値の速さで鳴り、ブラウザが再生できないコンテナでは使えません。
 
 **ループアシスト。** ループの始点（または終点）にしたいフレームへスクラブして `Find similar` を押します。`similarity %` 以上で一致したフレームがフレーム番号・時刻・スコアとともに一覧され、タイムラインにもマークされます。一覧の先頭は検索元のフレーム自身なので、候補を見て回ったあとも 1 クリックで戻れます。項目をクリックするとそのフレームへ飛んで目視確認できます。決めたら項目の `start` / `end` で範囲に設定します。設定項目は 2 つです。
 
@@ -506,7 +512,7 @@ The quantizers and dithering filters are clean-room implementations written from
 
 **`speed` はフレームレートではなくフレームで表現します。** ファイルのレートは `fps` にそのまま出力され、`video` もそのレートを持つので、速度の変化はフレーム自体で表すしかありません。`2` なら範囲のフレームを 1 枚おきに、`0.5` なら各フレームを 2 回ずつ、`1.5` なら 3 枚のうち 2 枚を出力します。`Loop Video` が `images` 出力に使うのと同じ刻み方で、全体で `round(フレーム数 / |speed|)` 枚になります。負の値はその並びを範囲の末尾から先頭へ向かって辿るので、`-1` は範囲をそのまま逆順にしたものです。パネルのプレビューは絶対値の速さで再生し（ブラウザは逆再生できません）、範囲のラベルに出力される内容が表示されます。オーディオが付くのはちょうど `1` のときだけです。フレームレートが固定なので、それ以外ではリサンプルや反転をしないと同期が取れず、間違ったオーディオより無音のほうがましだからです。
 
-**オーディオ**も同じ範囲に切り出されます。**長さ**の指定は意図的にありません。出力を `Loop Video` に渡してください。範囲は 10000 フレームが上限で、`speed` 適用後の出力も同じ上限です（長い範囲に遅い速度を指定するとこちらに先に当たります）。
+**オーディオ**も同じ範囲に切り出され、`video` の中と `audio` 出力の両方に出ます。**長さ**の指定は意図的にありません。出力を `Loop Video` に渡してください。範囲は 10000 フレームが上限で、`speed` 適用後の出力も同じ上限です（長い範囲に遅い速度を指定するとこちらに先に当たります）。
 
 ### Save as GIF
 

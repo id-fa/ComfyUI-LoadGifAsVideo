@@ -178,17 +178,21 @@ class LoadVideoTrim:
             },
         }
 
-    # `fps`, `width` and `height` are appended after the two original outputs so
-    # saved workflows keep their links. `width`/`height` are the frames as
-    # emitted, i.e. after the crop; `fps` is the file's rate, which `speed`
-    # deliberately does not change.
-    RETURN_TYPES = ("VIDEO", "IMAGE", "FLOAT", "INT", "INT")
-    RETURN_NAMES = ("video", "images", "fps", "width", "height")
+    # `fps`, `width`, `height` and then `audio` are appended after the two
+    # original outputs so saved workflows keep their links. `width`/`height`
+    # are the frames as emitted, i.e. after the crop; `fps` is the file's rate,
+    # which `speed` deliberately does not change. `audio` is the very object the
+    # VIDEO carries — the range's audio at speed 1, None otherwise or when the
+    # file has no track, which is also what the stock `Get Video Components`
+    # hands on for a silent video.
+    RETURN_TYPES = ("VIDEO", "IMAGE", "FLOAT", "INT", "INT", "AUDIO")
+    RETURN_NAMES = ("video", "images", "fps", "width", "height", "audio")
     FUNCTION = "load"
     CATEGORY = "load-gif-as-video"
     DESCRIPTION = (
         "Loads a frame range of a video, optionally cropped, as a VIDEO with its "
-        "audio and as an IMAGE batch, plus the frame rate and the cropped size. "
+        "audio and as an IMAGE batch, plus the frame rate, the cropped size and "
+        "the range's audio on its own. "
         "The node's panel scrubs the file, sets the range and crop box, and "
         "finds frames that match the one under the playhead, so a loop can be "
         "cut where the picture repeats. `speed` drops or repeats frames (or "
@@ -258,7 +262,14 @@ class LoadVideoTrim:
         video = VideoFromComponents(
             VideoComponents(images=images, frame_rate=fps, audio=audio)
         )
-        return (video, images, float(fps), int(images.shape[2]), int(images.shape[1]))
+        return (
+            video,
+            images,
+            float(fps),
+            int(images.shape[2]),
+            int(images.shape[1]),
+            audio,
+        )
 
     @classmethod
     def IS_CHANGED(cls, file, **kwargs):
@@ -292,13 +303,17 @@ def _claimed_frames(path):
 
 # --- UI routes ------------------------------------------------------------------
 #
-# The panel needs three things the graph cannot give it without being queued:
-# the file's frame count and rate, an exact frame to look at, and the similar
-# frame search. All three go through the index cache, so the file is decoded
-# once and every later call is a seek.
+# The panel needs four things the graph cannot give it without being queued:
+# the file's frame count and rate, an exact frame to look at, the similar
+# frame search, and the audio waveform. The first three go through the index
+# cache, so the file is decoded once and every later call is a seek; the
+# waveform is its own pass over the audio track, kept per file.
 
 _THUMB_CACHE_LIMIT = 128
 _thumb_cache = OrderedDict()
+
+_WAVEFORM_CACHE_LIMIT = 16
+_waveform_cache = OrderedDict()
 
 
 def _resolve_file(name):
@@ -350,6 +365,33 @@ def _thumbnail(path, frame, size, crop=None):
     return data
 
 
+def _waveform(path, bins):
+    """Audio peaks across the span the panel's track covers, or `{"audio": False}`.
+
+    The track maps its width onto frames 0..N-1, so the window is the first
+    frame's time to the last one's and a peak sits under the frame it sounds
+    with.
+    """
+    bins = max(1, min(int(bins), video_source.MAX_WAVEFORM_BINS))
+    key = (video_source._file_key(path), bins)
+    cached = _waveform_cache.get(key)
+    if cached is not None:
+        _waveform_cache.move_to_end(key)
+        return cached
+    index = video_source.get_index(path)
+    count = index.frame_count
+    start = index.frame_time(0) if count else 0.0
+    span = index.frame_time(count - 1) - start if count > 1 else 0.0
+    if span <= 0:
+        span = index.duration
+    peaks = video_source.audio_peaks(path, start, span, bins)
+    result = {"audio": False} if peaks is None else {"audio": True, **peaks}
+    _waveform_cache[key] = result
+    while len(_waveform_cache) > _WAVEFORM_CACHE_LIMIT:
+        _waveform_cache.popitem(last=False)
+    return result
+
+
 def _register_routes():
     try:
         from aiohttp import web
@@ -398,6 +440,17 @@ def _register_routes():
             content_type="image/jpeg",
             headers={"Cache-Control": "private, max-age=3600"},
         )
+
+    @routes.get("/loadgifasvideo/video/waveform")
+    async def video_waveform(request):
+        path = _resolve_file(request.query.get("file", ""))
+        if path is None:
+            return web.json_response({"error": "No such input file"}, status=404)
+        try:
+            bins = int(request.query.get("bins", video_source.WAVEFORM_BINS))
+            return web.json_response(await run(_waveform, path, bins))
+        except (ValueError, OSError) as exc:
+            return bad_request(str(exc))
 
     @routes.get("/loadgifasvideo/video/search")
     async def video_search(request):
