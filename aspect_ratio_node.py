@@ -91,6 +91,12 @@ def nearest_ratio(width, height, ratios):
     return min(ratios, key=lambda entry: abs(math.log(entry[1]) - target))
 
 
+def exact_ratio(width, height):
+    """The input's own ratio as `(label, value)`, the label in lowest terms."""
+    divisor = math.gcd(width, height)
+    return f"{width // divisor}:{height // divisor}", width / height
+
+
 def _first_frame_size(source):
     """Display size of a video file's first frame, or None if it cannot be read."""
     if hasattr(source, "seek"):
@@ -158,6 +164,18 @@ class NearestAspectRatio:
                         "opens an editor for this list.",
                     },
                 ),
+                "exact": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "label_on": "exact",
+                        "label_off": "nearest",
+                        "tooltip": "Off: return the entry of `ratios` closest to the input. "
+                        "On: ignore the list and return the input's own ratio — width / height "
+                        "as the number, and the size reduced to lowest terms as the text "
+                        "(1920 × 1080 is 16:9, 640 × 352 is 20:11).",
+                    },
+                ),
             },
             "optional": {
                 "images": (
@@ -180,19 +198,21 @@ class NearestAspectRatio:
     RETURN_TYPES = ("FLOAT", "STRING")
     RETURN_NAMES = ("aspect_ratio", "text")
     OUTPUT_TOOLTIPS = (
-        "The chosen ratio as width / height (16:9 is 1.7778). This is the list "
-        "entry's value, not the input's own.",
-        "The chosen ratio as written in the list, e.g. 16:9.",
+        "The ratio as width / height (16:9 is 1.7778): the chosen list entry's "
+        "value, or with `exact` on the input's own.",
+        "The ratio as text: the chosen entry as written in the list (16:9), or "
+        "with `exact` on the input's size in lowest terms (20:11).",
     )
     FUNCTION = "find"
     CATEGORY = "load-gif-as-video"
     DESCRIPTION = (
         "Looks at the size of an image or a video (the first frame) and returns "
         "the closest entry of an editable list of aspect ratios, as a number and "
-        "as text."
+        "as text. With `exact` on it returns the input's own ratio instead."
     )
 
-    def find(self, ratios, images=None, video=None):
+    # `exact` has a default so a prompt queued before the widget existed still runs.
+    def find(self, ratios, exact=False, images=None, video=None):
         if images is not None and video is not None:
             raise ValueError("Connect either `images` or `video`, not both")
         if images is not None:
@@ -204,10 +224,15 @@ class NearestAspectRatio:
         if width <= 0 or height <= 0:
             raise ValueError(f"The input has no area ({width} x {height})")
 
-        label, value = nearest_ratio(width, height, parse_ratios(ratios))
+        if exact:
+            # The list is not read at all here, so a broken one cannot fail a
+            # run that does not use it.
+            label, value = exact_ratio(width, height)
+        else:
+            label, value = nearest_ratio(width, height, parse_ratios(ratios))
         # Not an output node, but the executor forwards `ui` from any node that
         # runs; the row under `ratios` shows this line.
-        summary = f"{width} × {height} → {label}"
+        summary = f"{width} × {height} → {label}" + (" (exact)" if exact else "")
         return {"ui": {"text": (summary,)}, "result": (value, label)}
 
 

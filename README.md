@@ -262,13 +262,16 @@ Looks at the size of an image or a video and returns the entry of a list of aspe
 | Input | Type | Description |
 | --- | --- | --- |
 | `ratios` | STRING | The list to choose from: `W:H` entries separated by commas (decimals work, e.g. `2.39:1`). Starts as the common ratios in both orientations. |
+| `exact` | BOOLEAN | `nearest` (default): return the closest entry of `ratios`. `exact`: ignore the list and return the input's own ratio. |
 | `images` | IMAGE (optional) | An image or an image batch. A batch is judged by its first frame. |
 | `video` | VIDEO (optional) | A video, judged by its first frame. Only that frame is read, so a long file costs nothing. Connect this **or** `images`, not both. |
 
 | Output | Type | Description |
 | --- | --- | --- |
-| `aspect_ratio` | FLOAT | The chosen ratio as width ÷ height (`16:9` → `1.7778`). This is the list entry's value, not the input's own. |
-| `text` | STRING | The chosen ratio as it is written in the list, e.g. `16:9`. |
+| `aspect_ratio` | FLOAT | The ratio as width ÷ height. `nearest`: the chosen list entry's value (`16:9` → `1.7778`). `exact`: the input's own. |
+| `text` | STRING | The ratio as text. `nearest`: the chosen entry as it is written in the list, e.g. `16:9`. `exact`: the input's size in lowest terms. |
+
+**`exact`.** The named ratio is usually the useful one, but it is not the picture's real shape: `640 × 352` is called `16:9` (1.7778) and is really `20:11` (1.8182). Turning `exact` on returns that instead — width ÷ height as the number, and the size divided by its greatest common divisor as the text, so `1920 × 1080` still reads `16:9` while `1921 × 1080` reads `1921:1080`. The list is not consulted at all in this mode.
 
 **Editing the list.** `Edit ratios…` under the widget opens an editor: every entry with a ✕ to remove it, a field to add one (`W:H`; Enter works, and several can be pasted at once), and **Reset**, which puts back the common list — `1:1, 5:4, 4:3, 3:2, 16:10, 16:9, 2:1, 21:9` and the same turned upright (`4:5, 3:4, 2:3, 10:16, 9:16, 1:2, 9:21`). Nothing changes until **OK**; Cancel or Esc discards. The list is the `ratios` widget itself, so it is saved with the workflow per node, can be typed by hand or fed from another node, and the editor is only a convenience on top of it.
 
@@ -696,13 +699,16 @@ VIDEO または画像バッチをアニメーション WebP として書き出�
 | 入力 | 型 | 説明 |
 | --- | --- | --- |
 | `ratios` | STRING | 候補のリスト。`W:H` 形式をカンマ区切りで並べます（`2.39:1` のような小数も可）。初期値は一般的な比率の横長・縦長一式です。 |
+| `exact` | BOOLEAN | `nearest`（デフォルト）: `ratios` の中で一番近い項目を返します。`exact`: リストを使わず、入力そのものの比率を返します。 |
 | `images` | IMAGE（任意） | 画像または画像バッチ。バッチは最初のフレームで判定します。 |
 | `video` | VIDEO（任意） | 動画。最初のフレームで判定します。読むのはその 1 フレームだけなので、長い動画でも時間はかかりません。`images` とどちらか一方を接続してください。 |
 
 | 出力 | 型 | 説明 |
 | --- | --- | --- |
-| `aspect_ratio` | FLOAT | 選ばれた比率の 幅 ÷ 高さ（`16:9` → `1.7778`）。入力そのものの比ではなく、リストの項目の値です。 |
-| `text` | STRING | 選ばれた比率をリストに書かれたとおりの文字列で（例: `16:9`）。 |
+| `aspect_ratio` | FLOAT | 比率の 幅 ÷ 高さ。`nearest`: 選ばれたリスト項目の値（`16:9` → `1.7778`）。`exact`: 入力そのものの値。 |
+| `text` | STRING | 比率の文字列。`nearest`: 選ばれた項目をリストに書かれたとおりに（例: `16:9`）。`exact`: 入力サイズを約分したもの。 |
+
+**`exact`。** 普段役に立つのは名前のついた比率のほうですが、それは絵の本当の形ではありません。`640 × 352` は `16:9`（1.7778）と呼ばれますが、実際は `20:11`（1.8182）です。`exact` をオンにするとこちらが返ります。数値は 幅 ÷ 高さ、文字列はサイズを最大公約数で割ったものなので、`1920 × 1080` は `16:9` のまま、`1921 × 1080` は `1921:1080` になります。このモードではリストは一切参照しません。
 
 **リストの編集。** ウィジェットの下の `Edit ratios…` で編集画面が開きます。各項目の ✕ で削除、入力欄から追加（`W:H`。Enter でも追加でき、複数まとめて貼り付けることもできます）、**Reset** で一般的なリスト — `1:1, 5:4, 4:3, 3:2, 16:10, 16:9, 2:1, 21:9` とそれを縦にしたもの（`4:5, 3:4, 2:3, 10:16, 9:16, 1:2, 9:21`）— に戻します。**OK** を押すまで何も変わらず、Cancel または Esc で破棄されます。リストの実体は `ratios` ウィジェットそのものなので、ノードごとにワークフローへ保存され、手で書き換えることも他のノードから入力することもできます。編集画面はその上に載った補助にすぎません。
 

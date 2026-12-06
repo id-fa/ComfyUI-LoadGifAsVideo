@@ -328,6 +328,16 @@ app.registerExtension({
     })
     widget.serialize = false
 
+    // Directly under `ratios`, above the `exact` toggle. Safe for saved
+    // workflows: a `serialize === false` widget takes no slot in
+    // `widgets_values` wherever it sits.
+    const from = node.widgets.indexOf(widget)
+    const after = node.widgets.indexOf(row.widget)
+    if (from > after + 1) {
+      node.widgets.splice(from, 1)
+      node.widgets.splice(after + 1, 0, widget)
+    }
+
     const onExecuted = node.onExecuted
     node.onExecuted = function (output) {
       const r = onExecuted?.apply(this, arguments)
