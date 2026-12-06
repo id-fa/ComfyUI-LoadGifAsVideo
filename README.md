@@ -15,6 +15,10 @@ Plus two extra nodes for the other direction, so an animation can come back out 
 - **Save as GIF** — writes a VIDEO or an image batch back out as an animated GIF, with a full set of color quantizers and dithering filters.
 - **Save as Animated WebP** — the same node without the palette: writes an animated WebP, lossless or lossy, with the same frame-dropping, scaling and tone controls.
 
+And one small utility:
+
+- **Nearest Aspect Ratio** — looks at an image or a video and names the closest aspect ratio from a list you can edit on the node.
+
 ## Why
 
 An animated GIF can be opened with the stock `Load Video` node, but it plays through exactly once and then ends — which makes it awkward to use as source material. Most GIFs are drawn to be looped forever, so a single pass is rarely the clip you actually wanted.
@@ -251,6 +255,27 @@ Writes a VIDEO or an image batch out as an animated WebP. WebP stores full 24-bi
 | `images` | IMAGE | The file read back: under `lossless` exactly the frames that went in, under lossy what the viewer will actually see, which is the thing to compare `quality` settings on. |
 | `info` | STRING | What was written: file name, size, frame count, canvas size, frame rate, running time, mode, quality and method. Connect it to the stock **Preview as Text** node to see it. |
 
+### Nearest Aspect Ratio
+
+Looks at the size of an image or a video and returns the entry of a list of aspect ratios that is closest to it — `832 × 480` is `16:9`, `1080 × 1350` is `4:5`. Useful wherever a later node wants a named ratio or a clean number rather than whatever the source happened to measure.
+
+| Input | Type | Description |
+| --- | --- | --- |
+| `ratios` | STRING | The list to choose from: `W:H` entries separated by commas (decimals work, e.g. `2.39:1`). Starts as the common ratios in both orientations. |
+| `images` | IMAGE (optional) | An image or an image batch. A batch is judged by its first frame. |
+| `video` | VIDEO (optional) | A video, judged by its first frame. Only that frame is read, so a long file costs nothing. Connect this **or** `images`, not both. |
+
+| Output | Type | Description |
+| --- | --- | --- |
+| `aspect_ratio` | FLOAT | The chosen ratio as width ÷ height (`16:9` → `1.7778`). This is the list entry's value, not the input's own. |
+| `text` | STRING | The chosen ratio as it is written in the list, e.g. `16:9`. |
+
+**Editing the list.** `Edit ratios…` under the widget opens an editor: every entry with a ✕ to remove it, a field to add one (`W:H`; Enter works, and several can be pasted at once), and **Reset**, which puts back the common list — `1:1, 5:4, 4:3, 3:2, 16:10, 16:9, 2:1, 21:9` and the same turned upright (`4:5, 3:4, 2:3, 10:16, 9:16, 1:2, 9:21`). Nothing changes until **OK**; Cancel or Esc discards. The list is the `ratios` widget itself, so it is saved with the workflow per node, can be typed by hand or fed from another node, and the editor is only a convenience on top of it.
+
+**What "closest" means.** Ratios are compared on a logarithmic scale, so being 10% too wide and 10% too tall count as equally far, and a portrait picture gets the turned-over answer of its landscape twin. If two entries are exactly as close, the one written first wins — the only place the order of the list matters. A list holding only landscape ratios will give a portrait input the least-wrong landscape one, so keep both orientations in if both can arrive.
+
+After a run, the node shows what it measured and what it chose (`640 × 352 → 16:9`) next to the button. A video recorded upright by a phone is measured the way it plays, not the way it is stored.
+
 ## Behavior
 
 The length and speed controls behave identically in `Load GIF as Video` and `Loop Video`. `Load Video (Trim & Loop Assist)` has no length control — it cuts a range and leaves looping to `Loop Video` — and its `speed` works differently: it is baked into the frames at the file's own rate (and can be negative), see [that node](#load-video-trim--loop-assist).
@@ -423,6 +448,10 @@ The quantizers and dithering filters are clean-room implementations written from
 
 - **Save as GIF** — VIDEO または画像バッチをアニメーション GIF として書き出します。減色アルゴリズムとディザリングフィルタを一通り備えています。
 - **Save as Animated WebP** — 上のノードからパレット関連を取り除いたもの。アニメーション WebP を可逆または非可逆で書き出します。フレーム間引き・リサイズ・トーン補正は共通です。
+
+小さなユーティリティも 1 つあります。
+
+- **Nearest Aspect Ratio** — 画像または動画のサイズを調べ、ノード上で編集できるリストの中から一番近いアスペクト比を返します。
 
 ## このノードの主旨
 
@@ -659,6 +688,27 @@ VIDEO または画像バッチをアニメーション WebP として書き出�
 | --- | --- | --- |
 | `images` | IMAGE | 書き出したファイルを読み戻したもの。`lossless` なら入力フレームそのもの、非可逆ならビューアで実際に見える絵です。`quality` の設定を比較するならこちらを見てください。 |
 | `info` | STRING | 書き出した内容。ファイル名、サイズ、フレーム数、キャンバスサイズ、フレームレート、再生時間、可逆/非可逆、quality、method。標準の Preview as Text ノードに繋ぐと表示できます。 |
+
+### Nearest Aspect Ratio
+
+画像または動画のサイズを調べ、アスペクト比のリストの中から一番近いものを返します。`832 × 480` なら `16:9`、`1080 × 1350` なら `4:5` です。後段のノードが「名前のついた比率」や切りのいい数値を必要とするときに使います。
+
+| 入力 | 型 | 説明 |
+| --- | --- | --- |
+| `ratios` | STRING | 候補のリスト。`W:H` 形式をカンマ区切りで並べます（`2.39:1` のような小数も可）。初期値は一般的な比率の横長・縦長一式です。 |
+| `images` | IMAGE（任意） | 画像または画像バッチ。バッチは最初のフレームで判定します。 |
+| `video` | VIDEO（任意） | 動画。最初のフレームで判定します。読むのはその 1 フレームだけなので、長い動画でも時間はかかりません。`images` とどちらか一方を接続してください。 |
+
+| 出力 | 型 | 説明 |
+| --- | --- | --- |
+| `aspect_ratio` | FLOAT | 選ばれた比率の 幅 ÷ 高さ（`16:9` → `1.7778`）。入力そのものの比ではなく、リストの項目の値です。 |
+| `text` | STRING | 選ばれた比率をリストに書かれたとおりの文字列で（例: `16:9`）。 |
+
+**リストの編集。** ウィジェットの下の `Edit ratios…` で編集画面が開きます。各項目の ✕ で削除、入力欄から追加（`W:H`。Enter でも追加でき、複数まとめて貼り付けることもできます）、**Reset** で一般的なリスト — `1:1, 5:4, 4:3, 3:2, 16:10, 16:9, 2:1, 21:9` とそれを縦にしたもの（`4:5, 3:4, 2:3, 10:16, 9:16, 1:2, 9:21`）— に戻します。**OK** を押すまで何も変わらず、Cancel または Esc で破棄されます。リストの実体は `ratios` ウィジェットそのものなので、ノードごとにワークフローへ保存され、手で書き換えることも他のノードから入力することもできます。編集画面はその上に載った補助にすぎません。
+
+**「一番近い」の意味。** 比率は対数スケールで比べます。10% 横に長いのと 10% 縦に長いのは同じ距離として扱われ、縦長の絵には、横長にしたときの答えをそのまま縦にしたものが返ります。2 つの項目がまったく同じ距離なら、リストで先に書かれているほうが選ばれます（リストの順序が意味を持つのはここだけです）。横長の比率しか入っていないリストに縦長の入力が来ると、その中で一番ましな横長が返るので、両方来る可能性があるなら両方の向きを入れておいてください。
+
+実行後、ボタンの横に測ったサイズと選んだ比率（`640 × 352 → 16:9`）が表示されます。スマートフォンで縦に撮った動画は、格納されている向きではなく再生される向きで測ります。
 
 ## 動作
 
