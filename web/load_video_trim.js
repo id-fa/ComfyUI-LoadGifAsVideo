@@ -26,7 +26,7 @@ const ROUTE = "/loadgifasvideo/video"
 const ACCENT = "#38bdf8"
 const MATCH = "#f59e0b"
 const MIN_WIDTH = 620
-const PANEL_MIN_HEIGHT = 548
+const PANEL_MIN_HEIGHT = 585
 const MAX_SPEED = 4 // mirrors MAX_SPEED in load_video_trim_node.py
 const THUMB_SIZE = 256
 const PREVIEW_SIZE = 768
@@ -39,7 +39,9 @@ const METRICS = [
 const HANDLE_GRAB = 8 // px either side of a range handle that grabs it
 const TRACK_HEIGHT = 28
 const WAVE_TRACK_HEIGHT = 64 // the track's height while it carries the waveform
-const WAVE_BINS = 2048
+const WAVE_BINS = 8192 // the route's maximum: a zoomed track spreads a fraction of them over its width
+const ZOOM_STEP = 1.5 // per button press or Ctrl+wheel notch
+const MIN_VIEW_FRAMES = 16 // the track never zooms in past this many frames across
 const WAVE_COLOR = "#9aa4b1"
 
 const MB = 1024 * 1024
@@ -128,7 +130,19 @@ const STYLE = `
 .lgav-track.lgav-waveon { height:${WAVE_TRACK_HEIGHT}px; }
 .lgav-wave { position:absolute; inset:0; width:100%; height:100%; display:none; pointer-events:none; }
 .lgav-waveon .lgav-wave { display:block; }
-.lgav-wavenote { position:absolute; left:6px; bottom:2px; font-size:10px; color:#999; pointer-events:none; }
+.lgav-wavenote { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); padding:3px 10px;
+  font-size:14px; color:#fff; background:rgba(0,0,0,.7); border-radius:5px; white-space:nowrap; pointer-events:none; }
+.lgav-wavenote:empty { display:none; }
+/* The big notices: reading a file takes a full decode, and the one-line status was easy to miss. */
+.lgav-loading { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); display:none; z-index:2;
+  max-width:90%; box-sizing:border-box; padding:10px 18px; font-size:16px; color:#fff; background:rgba(0,0,0,.78);
+  border-radius:8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none; }
+.lgav-loading.lgav-spinner::before, .lgav-wavenote.lgav-spinner::before { width:13px; height:13px; margin-right:8px; vertical-align:-2px; }
+.lgav-lane { position:absolute; top:0; bottom:0; left:0; width:100%; pointer-events:none; }
+.lgav-scroll { position:relative; height:8px; background:#0f0f0f; border-radius:4px; touch-action:none; }
+.lgav-thumb-bar { position:absolute; top:1px; bottom:1px; min-width:8px; background:#333; border-radius:3px; pointer-events:none; }
+.lgav-scroll.lgav-zoomed { cursor:grab; }
+.lgav-scroll.lgav-zoomed .lgav-thumb-bar { background:${ACCENT}; }
 .lgav-fill { position:absolute; top:0; bottom:0; background:${ACCENT}33; pointer-events:none; }
 .lgav-marker { position:absolute; top:0; bottom:0; width:2px; margin-left:-1px; background:${MATCH}; opacity:.85; pointer-events:none; }
 .lgav-marker.lgav-query { background:#fff; }
@@ -210,6 +224,8 @@ class TrimPanel {
     this.imageMode = false
     this.cropOn = false
     this.waveOn = false
+    this.zoom = 1 // track zoom; with `viewStart` it is the visible span, never saved
+    this.viewStart = 0 // frame at the track's left edge
     this.soundOn = false
     this.volume = 1 // preview only; the node's audio output is never scaled
     this.wave = null // { key, data | error } for the file the waveform was asked for
@@ -397,8 +413,20 @@ class TrimPanel {
         if (!this.info || !e.deltaY) return
         e.preventDefault()
         e.stopPropagation()
+        if (e.ctrlKey || e.metaKey) {
+          // Zoom about the frame under the pointer, which stays where it is.
+          const r = ui.track.getBoundingClientRect()
+          const frac = clamp((e.clientX - r.left) / r.width, 0, 1)
+          this.zoomAt(e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP, this.viewStart + frac * this.viewSpan, frac)
+          return
+        }
         if (this.playing) this.pause()
         this.seek(this.frame + Math.sign(e.deltaY) * (e.shiftKey ? 10 : 1))
+      } else if (ui.scroll.contains(e.target)) {
+        if (!this.info || this.zoom <= 1 || !e.deltaY) return
+        e.preventDefault()
+        e.stopPropagation()
+        this.setView(this.zoom, this.viewStart + Math.sign(e.deltaY) * this.viewSpan * 0.1)
       } else if (ui.results.contains(e.target) && ui.results.scrollHeight > ui.results.clientHeight) {
         e.stopPropagation()
       }
@@ -479,7 +507,8 @@ class TrimPanel {
     ui.empty = el("div", { class: "lgav-empty", text: "Choose or drop a video file" })
     ui.drop = el("div", { class: "lgav-drop", text: "Drop to upload" })
     ui.crop = this.buildCropBox()
-    ui.preview = el("div", { class: "lgav-preview" }, [ui.video, ui.still, ui.empty, ui.crop, ui.drop])
+    ui.loading = el("div", { class: "lgav-loading lgav-spinner" })
+    ui.preview = el("div", { class: "lgav-preview" }, [ui.video, ui.still, ui.empty, ui.crop, ui.drop, ui.loading])
     this.bindDrop(ui.preview)
     root.appendChild(ui.preview)
     this.resizeObserver = new ResizeObserver(() => {
@@ -496,19 +525,46 @@ class TrimPanel {
     ui.time = el("span", { class: "lgav-muted", text: "" })
     ui.setStart = el("button", { text: "Set start", title: "start_frame = playhead ([)", onclick: () => this.setStart(this.frame) })
     ui.setEnd = el("button", { text: "Set end", title: "end_frame = playhead (]); the range stops before this frame", onclick: () => this.setEnd(this.frame) })
-    const step = (d, title) => el("button", { text: d > 0 ? `+${d}` : `${d}`, title, onclick: () => this.seek(this.frame + d) })
+    const step = (d, title) => el("button", { text: `${d > 0 ? "+" : ""}${d}f`, title, onclick: () => this.seek(this.frame + d) })
+    ui.zoomOut = el("button", { text: "−", title: "Zoom the timeline out (Ctrl+wheel over the bar)", onclick: () => this.zoomStep(1 / ZOOM_STEP) })
+    ui.zoomIn = el("button", { text: "+", title: "Zoom the timeline in around the playhead (Ctrl+wheel over the bar zooms around the pointer)", onclick: () => this.zoomStep(ZOOM_STEP) })
+    ui.zoomAll = el("button", { text: "All", title: "Show the whole file", onclick: () => this.setView(1, 0) })
+    ui.zoomRange = el("button", { text: "Range", title: "Zoom the timeline to the start_frame..end_frame range", onclick: () => this.zoomToRange() })
+    ui.zoomLabel = el("span", { class: "lgav-muted", text: "×1", style: { minWidth: "26px", textAlign: "center" } })
+    // Seconds are converted at the file's fps on each click, at least one frame.
+    const stepSec = (s) =>
+      el("button", {
+        text: `${s > 0 ? "+" : ""}${s}s`,
+        title: `${s > 0 ? "Forward" : "Back"} ${Math.abs(s)} second${Math.abs(s) === 1 ? "" : "s"}`,
+        onclick: () => this.seek(this.frame + Math.sign(s) * Math.max(1, Math.round(Math.abs(s) * this.fps))),
+      })
+    // Two rows: with the second steps in it, one row wraps at MIN_WIDTH.
     root.appendChild(
       el("div", { class: "lgav-row" }, [
         el("button", { text: "|◀", title: "Go to start_frame (Home)", onclick: () => this.seek(this.start) }),
+        stepSec(-5),
+        stepSec(-1),
         step(-10, "Back 10 frames (Shift+←)"),
         step(-1, "Back one frame (←)"),
         ui.play,
         step(1, "Forward one frame (→)"),
         step(10, "Forward 10 frames (Shift+→)"),
+        stepSec(1),
+        stepSec(5),
         el("button", { text: "▶|", title: "Go to end_frame (End)", onclick: () => this.seek(this.end - 1) }),
+      ])
+    )
+    root.appendChild(
+      el("div", { class: "lgav-row" }, [
         ui.frameInput,
         ui.time,
         el("span", { class: "lgav-grow" }),
+        el("span", { class: "lgav-muted", text: "Zoom" }),
+        ui.zoomOut,
+        ui.zoomLabel,
+        ui.zoomIn,
+        ui.zoomAll,
+        ui.zoomRange,
         ui.setStart,
         ui.setEnd,
       ])
@@ -526,11 +582,18 @@ class TrimPanel {
     // band, the handles, the playhead and the wheel all work across it.
     ui.wave = el("canvas", { class: "lgav-wave" })
     ui.waveNote = el("span", { class: "lgav-wavenote" })
-    ui.track = el("div", { class: "lgav-track", title: "Click or drag to scrub; mouse wheel steps one frame (Shift: ten)" }, [ui.wave, ui.fill, ui.markers, ui.hStart, ui.hEnd, ui.playhead, ui.waveNote])
+    // Zooming widens the lane, not the track: everything on it is placed in
+    // percent of the whole file, so only the lane's width and offset change.
+    // The waveform canvas stays the size of the track and draws the visible part.
+    ui.lane = el("div", { class: "lgav-lane" }, [ui.fill, ui.markers, ui.hStart, ui.hEnd, ui.playhead])
+    ui.track = el("div", { class: "lgav-track", title: "Click or drag to scrub; mouse wheel steps one frame (Shift: ten), Ctrl+wheel zooms" }, [ui.wave, ui.lane, ui.waveNote])
     this.bindTrack(ui.track)
+    ui.thumbBar = el("div", { class: "lgav-thumb-bar" })
+    ui.scroll = el("div", { class: "lgav-scroll", title: "The part of the file the zoomed bar shows; drag or use the wheel to move it" }, [ui.thumbBar])
+    this.bindScroll(ui.scroll)
     this.resizeObserver.observe(ui.track)
     ui.rangeLabel = el("div", { class: "lgav-row lgav-muted", style: { minHeight: "16px" } })
-    root.appendChild(el("div", { class: "lgav-timeline" }, [ui.ruler, ui.track, ui.rangeLabel]))
+    root.appendChild(el("div", { class: "lgav-timeline" }, [ui.ruler, ui.track, ui.scroll, ui.rangeLabel]))
 
     // Loop assist
     ui.matchFrames = el("input", {
@@ -789,6 +852,8 @@ class TrimPanel {
     this.loadedFile = name
     this.info = null
     this.wave = null
+    this.zoom = 1
+    this.viewStart = 0
     this.imageMode = false
     if (this.busy) this.setBusy(false)
     this.abort?.abort()
@@ -799,6 +864,7 @@ class TrimPanel {
     ui.video.removeAttribute("src")
     ui.video.load()
     this.renderResults()
+    this.setLoading("")
     if (!name) {
       ui.empty.style.display = "flex"
       ui.info.textContent = "No file"
@@ -809,7 +875,14 @@ class TrimPanel {
     ui.video.src = this.viewURL(name)
     ui.info.textContent = `${name} — indexing…`
     ui.info.classList.add("lgav-spinner")
+    this.setLoading(`Reading ${splitName(name)[1]}… indexing frames`)
     this.fetchInfo(name)
+  }
+
+  // The notice over the preview while a file is being indexed; "" hides it.
+  setLoading(text) {
+    this.ui.loading.textContent = text
+    this.ui.loading.style.display = text ? "block" : "none"
   }
 
   async fetchInfo(name) {
@@ -819,6 +892,7 @@ class TrimPanel {
       const data = await resp.json()
       if (ctrl.signal.aborted || name !== this.loadedFile) return
       this.ui.info.classList.remove("lgav-spinner")
+      this.setLoading("")
       if (!resp.ok) throw new Error(data.error || resp.statusText)
       this.info = data
       this.frame = clamp(this.frame, 0, data.frames - 1)
@@ -832,6 +906,7 @@ class TrimPanel {
       if (ctrl.signal.aborted) return
       console.error("[LoadVideoTrim] info failed", err)
       this.ui.info.classList.remove("lgav-spinner")
+      this.setLoading("")
       this.ui.info.textContent = `${name} — ${err.message || err}`
       this.ui.info.classList.add("lgav-error")
       setTimeout(() => this.ui.info.classList.remove("lgav-error"), 4000)
@@ -936,9 +1011,12 @@ class TrimPanel {
     const mid = H / 2
     const amp = (mid - 1) / peak
     g.fillStyle = WAVE_COLOR
+    // The bins cover the whole file; the canvas shows the track's visible part.
+    const first = (this.viewStart / this.denom) * n
+    const per = n / (W * this.zoom) // bins per canvas column
     for (let x = 0; x < W; x++) {
-      const a = Math.min(n - 1, Math.floor((x * n) / W))
-      const b = Math.min(n, Math.max(a + 1, Math.floor(((x + 1) * n) / W)))
+      const a = clamp(Math.floor(first + x * per), 0, n - 1)
+      const b = Math.min(n, Math.max(a + 1, Math.floor(first + (x + 1) * per)))
       let lo = 0
       let hi = 0
       for (let i = a; i < b; i++) {
@@ -1064,12 +1142,9 @@ class TrimPanel {
     const frameAt = (e) => {
       const r = track.getBoundingClientRect()
       const x = clamp(e.clientX - r.left, 0, r.width)
-      return Math.round((x / r.width) * Math.max(1, this.frames - 1))
+      return Math.round(clamp(this.viewStart + (x / r.width) * this.viewSpan, 0, this.denom))
     }
-    const px = (frame) => {
-      const r = track.getBoundingClientRect()
-      return (frame / Math.max(1, this.frames - 1)) * r.width
-    }
+    const px = (frame) => ((frame - this.viewStart) / this.viewSpan) * track.getBoundingClientRect().width
     track.addEventListener("pointerdown", (e) => {
       if (!this.info || e.button !== 0) return
       e.preventDefault()
@@ -1114,6 +1189,121 @@ class TrimPanel {
     }
     track.addEventListener("pointerup", up)
     track.addEventListener("pointercancel", up)
+  }
+
+  // ---- zoom ----------------------------------------------------------------
+
+  get denom() {
+    return Math.max(1, this.frames - 1)
+  }
+
+  // Frames across the visible track.
+  get viewSpan() {
+    return this.denom / this.zoom
+  }
+
+  setView(zoom, viewStart) {
+    zoom = clamp(zoom, 1, Math.max(1, this.frames / MIN_VIEW_FRAMES))
+    if (zoom < 1.01) zoom = 1
+    this.zoom = zoom
+    this.viewStart = clamp(viewStart, 0, this.denom - this.denom / zoom)
+    this.refreshView()
+  }
+
+  // Zooms by `factor` keeping `frame` at `frac` (0..1) of the track's width.
+  zoomAt(factor, frame, frac) {
+    const zoom = clamp(this.zoom * factor, 1, Math.max(1, this.frames / MIN_VIEW_FRAMES))
+    this.setView(zoom, frame - (frac * this.denom) / zoom)
+  }
+
+  // The buttons zoom about the playhead: where it is if visible, else centred.
+  zoomStep(factor) {
+    let frac = (this.frame - this.viewStart) / this.viewSpan
+    if (!(frac >= 0 && frac <= 1)) frac = 0.5
+    this.zoomAt(factor, this.frame, frac)
+  }
+
+  zoomToRange() {
+    const s = this.start
+    const count = Math.max(1, Math.min(this.end, this.denom) - s)
+    const pad = count * 0.05
+    this.setView(this.denom / (count + 2 * pad), s - pad)
+  }
+
+  // Keeps the playhead on a zoomed track: a page at a time during playback,
+  // by the least movement otherwise.
+  revealPlayhead() {
+    if (this.zoom <= 1) return
+    const span = this.viewSpan
+    const f = this.frame
+    if (f >= this.viewStart - 1e-6 && f <= this.viewStart + span + 1e-6) return
+    this.setView(this.zoom, this.playing || f < this.viewStart ? f : f - span)
+  }
+
+  refreshView() {
+    const ui = this.ui
+    const z = this.zoom
+    const left = this.viewStart / this.denom
+    ui.lane.style.width = `${z * 100}%`
+    ui.lane.style.left = `${-left * z * 100}%`
+    ui.thumbBar.style.left = `${left * 100}%`
+    ui.thumbBar.style.width = `${100 / z}%`
+    ui.scroll.classList.toggle("lgav-zoomed", z > 1)
+    ui.zoomLabel.textContent = `×${z < 10 ? +z.toFixed(1) : Math.round(z)}`
+    const ok = !!this.info
+    ui.zoomOut.disabled = ui.zoomAll.disabled = !ok || z <= 1
+    ui.zoomIn.disabled = !ok || z >= this.frames / MIN_VIEW_FRAMES
+    ui.zoomRange.disabled = !ok
+    this.refreshRuler()
+    this.drawWave()
+  }
+
+  refreshRuler() {
+    const ui = this.ui
+    const n = this.frames
+    ui.ruler.replaceChildren()
+    if (n <= 0) return
+    const ticks = 5
+    for (let i = 0; i <= ticks; i++) {
+      const f = Math.round(clamp(this.viewStart + (this.viewSpan * i) / ticks, 0, n - 1))
+      ui.ruler.appendChild(el("span", { style: { left: `${(i / ticks) * 100}%` }, text: String(f) }))
+    }
+  }
+
+  // The bar under the track: the thumb is the visible part of the file.
+  bindScroll(bar) {
+    let grab = null // pointer's offset into the thumb, as a fraction of the bar
+    const frac = (e) => {
+      const r = bar.getBoundingClientRect()
+      return (e.clientX - r.left) / r.width
+    }
+    const move = (e) => this.setView(this.zoom, (frac(e) - grab) * this.denom)
+    bar.addEventListener("pointerdown", (e) => {
+      if (!this.info || e.button !== 0 || this.zoom <= 1) return
+      e.preventDefault()
+      e.stopPropagation()
+      const f = frac(e)
+      const left = this.viewStart / this.denom
+      const width = 1 / this.zoom
+      // A press beside the thumb centres it there first.
+      grab = f >= left && f <= left + width ? f - left : width / 2
+      try {
+        bar.setPointerCapture(e.pointerId)
+      } catch {}
+      move(e)
+    })
+    bar.addEventListener("pointermove", (e) => {
+      if (grab != null) move(e)
+    })
+    const up = (e) => {
+      if (grab == null) return
+      grab = null
+      try {
+        bar.releasePointerCapture(e.pointerId)
+      } catch {}
+    }
+    bar.addEventListener("pointerup", up)
+    bar.addEventListener("pointercancel", up)
   }
 
   // ---- crop ----------------------------------------------------------------
@@ -1469,6 +1659,7 @@ class TrimPanel {
   // ---- refresh -------------------------------------------------------------
 
   refreshAll() {
+    this.setView(this.zoom, this.viewStart) // re-clamps to the file and redraws the ruler
     this.refreshRange()
     this.refreshPlayhead()
     this.refreshTransport()
@@ -1502,6 +1693,7 @@ class TrimPanel {
 
   refreshPlayhead() {
     const ui = this.ui
+    this.revealPlayhead()
     const denom = Math.max(1, this.frames - 1)
     ui.playhead.style.left = `${(clamp(this.frame, 0, denom) / denom) * 100}%`
     if (document.activeElement !== ui.frameInput) ui.frameInput.value = this.frame
@@ -1520,14 +1712,6 @@ class TrimPanel {
     ui.hEnd.style.left = pct(e)
     ui.fill.style.left = pct(s)
     ui.fill.style.width = `${(clamp(e - s, 0, denom) / denom) * 100}%`
-    ui.ruler.replaceChildren()
-    if (n > 0) {
-      const ticks = 5
-      for (let i = 0; i <= ticks; i++) {
-        const f = Math.round(((n - 1) * i) / ticks)
-        ui.ruler.appendChild(el("span", { style: { left: `${(i / ticks) * 100}%` }, text: String(f) }))
-      }
-    }
     ui.rangeLabel.replaceChildren()
     if (!this.info) return
     const count = Math.max(0, e - s)
