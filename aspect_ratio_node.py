@@ -176,6 +176,18 @@ class NearestAspectRatio:
                         "(1920 × 1080 is 16:9, 640 × 352 is 20:11).",
                     },
                 ),
+                "swap": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "label_on": "H:W",
+                        "label_off": "W:H",
+                        "tooltip": "On: turn the input on its side before the ratio is "
+                        "looked up — a 1920 × 1080 input is treated as 1080 × 1920, so it "
+                        "gets the nearest entry of `ratios` to 9:16 (or, with `exact`, 9:16 "
+                        "itself). Without `exact` the answer is always an entry of the list.",
+                    },
+                ),
             },
             "optional": {
                 "images": (
@@ -199,20 +211,23 @@ class NearestAspectRatio:
     RETURN_NAMES = ("aspect_ratio", "text")
     OUTPUT_TOOLTIPS = (
         "The ratio as width / height (16:9 is 1.7778): the chosen list entry's "
-        "value, or with `exact` on the input's own.",
+        "value, or with `exact` on the input's own. With `swap` on, for the input turned on its side.",
         "The ratio as text: the chosen entry as written in the list (16:9), or "
-        "with `exact` on the input's size in lowest terms (20:11).",
+        "with `exact` on the input's size in lowest terms (20:11). With `swap` on, "
+        "for the input turned on its side.",
     )
     FUNCTION = "find"
     CATEGORY = "load-gif-as-video"
     DESCRIPTION = (
         "Looks at the size of an image or a video (the first frame) and returns "
         "the closest entry of an editable list of aspect ratios, as a number and "
-        "as text. With `exact` on it returns the input's own ratio instead."
+        "as text. With `exact` on it returns the input's own ratio instead, and "
+        "with `swap` on the input is turned on its side first (1920 × 1080 is read as 1080 × 1920)."
     )
 
-    # `exact` has a default so a prompt queued before the widget existed still runs.
-    def find(self, ratios, exact=False, images=None, video=None):
+    # `exact` and `swap` have defaults so a prompt queued before the widgets
+    # existed still runs.
+    def find(self, ratios, exact=False, swap=False, images=None, video=None):
         if images is not None and video is not None:
             raise ValueError("Connect either `images` or `video`, not both")
         if images is not None:
@@ -224,6 +239,11 @@ class NearestAspectRatio:
         if width <= 0 or height <= 0:
             raise ValueError(f"The input has no area ({width} x {height})")
 
+        size = f"{width} × {height}"
+        if swap:
+            # Before the lookup, not after it: the list is searched for the
+            # turned input, so the answer is always one of its entries.
+            width, height = height, width
         if exact:
             # The list is not read at all here, so a broken one cannot fail a
             # run that does not use it.
@@ -232,7 +252,8 @@ class NearestAspectRatio:
             label, value = nearest_ratio(width, height, parse_ratios(ratios))
         # Not an output node, but the executor forwards `ui` from any node that
         # runs; the row under `ratios` shows this line.
-        summary = f"{width} × {height} → {label}" + (" (exact)" if exact else "")
+        notes = [name for name, on in (("exact", exact), ("swapped", swap)) if on]
+        summary = f"{size} → {label}" + (f" ({', '.join(notes)})" if notes else "")
         return {"ui": {"text": (summary,)}, "result": (value, label)}
 
 

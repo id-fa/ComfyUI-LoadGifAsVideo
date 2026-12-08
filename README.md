@@ -263,6 +263,7 @@ Looks at the size of an image or a video and returns the entry of a list of aspe
 | --- | --- | --- |
 | `ratios` | STRING | The list to choose from: `W:H` entries separated by commas (decimals work, e.g. `2.39:1`). Starts as the common ratios in both orientations. |
 | `exact` | BOOLEAN | `nearest` (default): return the closest entry of `ratios`. `exact`: ignore the list and return the input's own ratio. |
+| `swap` | BOOLEAN | `W:H` (default): the input as it is. `H:W`: the input is turned on its side before the ratio is looked up — `1920 × 1080` is treated as `1080 × 1920` and answers `9:16`. |
 | `images` | IMAGE (optional) | An image or an image batch. A batch is judged by its first frame. |
 | `video` | VIDEO (optional) | A video, judged by its first frame. Only that frame is read, so a long file costs nothing. Connect this **or** `images`, not both. |
 
@@ -272,6 +273,8 @@ Looks at the size of an image or a video and returns the entry of a list of aspe
 | `text` | STRING | The ratio as text. `nearest`: the chosen entry as it is written in the list, e.g. `16:9`. `exact`: the input's size in lowest terms. |
 
 **`exact`.** The named ratio is usually the useful one, but it is not the picture's real shape: `640 × 352` is called `16:9` (1.7778) and is really `20:11` (1.8182). Turning `exact` on returns that instead — width ÷ height as the number, and the size divided by its greatest common divisor as the text, so `1920 × 1080` still reads `16:9` while `1921 × 1080` reads `1921:1080`. The list is not consulted at all in this mode.
+
+**`swap`.** Turns the input on its side: width and height trade places *before* the list is searched (or, with `exact`, before the ratio is measured). The answer is therefore still an entry of the list — a landscape input gets the closest portrait entry, and a list holding only landscape ratios gives it the least-wrong landscape one, exactly as it would a real portrait picture. Use it when the next node wants the other orientation from the one the source has.
 
 **Editing the list.** `Edit ratios…` under the widget opens an editor: every entry with a ✕ to remove it, a field to add one (`W:H`; Enter works, and several can be pasted at once), and **Reset**, which puts back the common list — `1:1, 5:4, 4:3, 3:2, 16:10, 16:9, 2:1, 21:9` and the same turned upright (`4:5, 3:4, 2:3, 10:16, 9:16, 1:2, 9:21`). Nothing changes until **OK**; Cancel or Esc discards. The list is the `ratios` widget itself, so it is saved with the workflow per node, can be typed by hand or fed from another node, and the editor is only a convenience on top of it.
 
@@ -700,6 +703,7 @@ VIDEO または画像バッチをアニメーション WebP として書き出�
 | --- | --- | --- |
 | `ratios` | STRING | 候補のリスト。`W:H` 形式をカンマ区切りで並べます（`2.39:1` のような小数も可）。初期値は一般的な比率の横長・縦長一式です。 |
 | `exact` | BOOLEAN | `nearest`（デフォルト）: `ratios` の中で一番近い項目を返します。`exact`: リストを使わず、入力そのものの比率を返します。 |
+| `swap` | BOOLEAN | `W:H`（デフォルト）: 入力をそのまま使います。`H:W`: 入力の縦横を入れ替えてから比率を調べます。`1920 × 1080` は `1080 × 1920` として扱われ、`9:16` が返ります。 |
 | `images` | IMAGE（任意） | 画像または画像バッチ。バッチは最初のフレームで判定します。 |
 | `video` | VIDEO（任意） | 動画。最初のフレームで判定します。読むのはその 1 フレームだけなので、長い動画でも時間はかかりません。`images` とどちらか一方を接続してください。 |
 
@@ -709,6 +713,8 @@ VIDEO または画像バッチをアニメーション WebP として書き出�
 | `text` | STRING | 比率の文字列。`nearest`: 選ばれた項目をリストに書かれたとおりに（例: `16:9`）。`exact`: 入力サイズを約分したもの。 |
 
 **`exact`。** 普段役に立つのは名前のついた比率のほうですが、それは絵の本当の形ではありません。`640 × 352` は `16:9`（1.7778）と呼ばれますが、実際は `20:11`（1.8182）です。`exact` をオンにするとこちらが返ります。数値は 幅 ÷ 高さ、文字列はサイズを最大公約数で割ったものなので、`1920 × 1080` は `16:9` のまま、`1921 × 1080` は `1921:1080` になります。このモードではリストは一切参照しません。
+
+**`swap`。** 入力の縦横を入れ替えます。リストを探す*前*に（`exact` なら比率を測る前に）幅と高さを入れ替えるので、返るのは必ずリストの項目です。横長の入力には一番近い縦長の項目が返り、横長の比率しか入っていないリストなら、本物の縦長の絵が来たときと同じく、その中で一番ましな横長が返ります。後段のノードに、入力とは逆の向きを渡したいときに使います。
 
 **リストの編集。** ウィジェットの下の `Edit ratios…` で編集画面が開きます。各項目の ✕ で削除、入力欄から追加（`W:H`。Enter でも追加でき、複数まとめて貼り付けることもできます）、**Reset** で一般的なリスト — `1:1, 5:4, 4:3, 3:2, 16:10, 16:9, 2:1, 21:9` とそれを縦にしたもの（`4:5, 3:4, 2:3, 10:16, 9:16, 1:2, 9:21`）— に戻します。**OK** を押すまで何も変わらず、Cancel または Esc で破棄されます。リストの実体は `ratios` ウィジェットそのものなので、ノードごとにワークフローへ保存され、手で書き換えることも他のノードから入力することもできます。編集画面はその上に載った補助にすぎません。
 
