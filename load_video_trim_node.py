@@ -218,6 +218,51 @@ class LoadVideoTrim:
 
         path = folder_paths.get_annotated_filepath(file)
         index = video_source.get_index(path, Progress(_claimed_frames(path)))
+        try:
+            return self._load_range(
+                path,
+                file,
+                index,
+                start_frame,
+                end_frame,
+                crop_x,
+                crop_y,
+                crop_w,
+                crop_h,
+                speed,
+            )
+        except video_source.IndexMismatch:
+            # The packet scan did not describe what the decoder produced; a
+            # full decode is the truth, and the range is read again by it.
+            index = video_source.get_decoded_index(
+                path, Progress(_claimed_frames(path))
+            )
+            return self._load_range(
+                path,
+                file,
+                index,
+                start_frame,
+                end_frame,
+                crop_x,
+                crop_y,
+                crop_w,
+                crop_h,
+                speed,
+            )
+
+    def _load_range(
+        self,
+        path,
+        file,
+        index,
+        start_frame,
+        end_frame,
+        crop_x,
+        crop_y,
+        crop_w,
+        crop_h,
+        speed,
+    ):
         total = index.frame_count
 
         start = int(start_frame)
@@ -306,8 +351,9 @@ def _claimed_frames(path):
 # The panel needs four things the graph cannot give it without being queued:
 # the file's frame count and rate, an exact frame to look at, the similar
 # frame search, and the audio waveform. The first three go through the index
-# cache, so the file is decoded once and every later call is a seek; the
-# waveform is its own pass over the audio track, kept per file.
+# cache, so the file is scanned (or, where a scan cannot be trusted, decoded)
+# once and every later call is a seek; only a whole-file search decodes every
+# frame. The waveform is its own pass over the audio track, kept per file.
 
 _THUMB_CACHE_LIMIT = 128
 _thumb_cache = OrderedDict()

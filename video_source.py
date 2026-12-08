@@ -3,9 +3,14 @@
 Everything here is keyed on *frame indices in decode order*, never on timestamps.
 The browser, the thumbnail route, the loop-point search and the node itself all
 have to agree on what "frame 340" is, and the only way to guarantee that across
-seeks is to decode the file once, remember every frame's pts, and seek to the
-remembered pts afterwards. That one pass also produces the fingerprints the loop
-assist searches, so the index is built once per file and cached.
+seeks is to know every frame's pts and seek to the remembered pts afterwards.
+
+There are two ways to learn the pts. `scan_index` reads the packets without
+decoding them — a fraction of a second where a decode takes minutes — and is
+used whenever the container and codec are ones where a packet is a frame and a
+spot check agrees. `build_index` decodes the whole file, which is the fallback
+for everything else and the pass that produces the fingerprints the loop assist
+searches. Both are cached per file.
 """
 
 import logging
@@ -89,8 +94,13 @@ class VideoIndex:
     rotation: int  # quadrants, as `np.rot90` wants them
     pts: np.ndarray  # int64 [N]; -1 where the decoder gave no timestamp
     fingerprints: np.ndarray  # uint8 [N, fingerprint_size * fingerprint_size * 3]
-    fingerprint_size: int = FINGERPRINT_SIZE
+    fingerprint_size: int = FINGERPRINT_SIZE  # 0: a packet scan, no fingerprints
     crop: tuple | None = None  # (x, y, w, h) the fingerprints were cut to, if any
+
+    @property
+    def decoded(self):
+        """True when the pts came from decoded frames rather than a packet scan."""
+        return self.fingerprint_size > 0
 
     def fingerprint_set(self):
         return FingerprintSet(
@@ -313,17 +323,159 @@ def build_index(path, progress=None, fingerprint_size=FINGERPRINT_SIZE, crop=Non
     )
 
 
+class IndexMismatch(ValueError):
+    """A packet-scan index disagreed with what the decoder produced.
+
+    Raised by `decode_range`; the answer is `get_decoded_index`, which replaces
+    the scan with a full decode.
+    """
+
+
+# Where a packet scan is trusted to list the frames: containers that store a
+# pts per packet, and codecs whose packets each decode to exactly one shown
+# frame. Anything else (AVI has no pts, MPEG-TS may start mid-GOP or carry one
+# field per packet, VP8 has invisible alt-ref packets) is indexed by decoding.
+_SCAN_FORMATS = ("mp4", "mov", "matroska", "webm")
+_SCAN_CODECS = ("h264", "hevc", "vp9", "av1", "prores", "mjpeg")
+
+
+def _codec_name(stream):
+    context = stream.codec_context
+    codec = getattr(context, "codec", None)
+    # The codec's own name, not the decoder's ("av1", not "libdav1d").
+    return getattr(codec, "canonical_name", None) or context.name
+
+
+def _scan_packets(container, stream, progress=None):
+    """(sorted pts, pts of the last keyframe) from the packets alone, or None if unusable."""
+    total = int(stream.frames or 0)
+    pts = []
+    last_key = None
+    for packet in container.demux(stream):
+        if packet.dts is None and packet.size == 0:
+            continue  # the flush packet demux() ends with
+        if packet.is_corrupt or packet.pts is None:
+            return None
+        if getattr(packet, "is_discard", False):
+            continue  # cut off by an edit list; the decoder drops its frame too
+        pts.append(int(packet.pts))
+        if packet.is_keyframe and (last_key is None or packet.pts > last_key):
+            last_key = int(packet.pts)
+        if progress is not None:
+            progress(len(pts), total)
+    if not pts or last_key is None:
+        return None
+    pts = np.sort(np.asarray(pts, dtype=np.int64))
+    if len(pts) > 1 and not bool((np.diff(pts) > 0).all()):
+        return None
+    return pts, last_key
+
+
+def scan_index(path, progress=None):
+    """A `VideoIndex` without fingerprints, from the packets alone; None when that is not safe.
+
+    Reading packets costs I/O and nothing else, so this takes a fraction of a
+    second on a file whose full decode takes minutes. It is only an index if
+    the sorted packet pts are exactly the frames the decoder will produce, in
+    order, so beyond the container/codec allowlist two spot checks have to
+    pass: the first decoded frame is the first pts (a stream that starts
+    mid-GOP fails here), and decoding from the last keyframe yields exactly the
+    pts listed from there to the end (a packet that is not one frame fails
+    here). `decode_range` checks every frame it reads against the scan again.
+    """
+    with av.open(path) as container:
+        if not any(name in container.format.name.split(",") for name in _SCAN_FORMATS):
+            return None
+        stream = _first_video_stream(container)
+        if _codec_name(stream) not in _SCAN_CODECS:
+            return None
+        time_base = Fraction(stream.time_base) if stream.time_base else None
+        frame_rate = Fraction(stream.average_rate) if stream.average_rate else None
+        if time_base is None or frame_rate is None or frame_rate <= 0:
+            return None
+        width, height = int(stream.width), int(stream.height)
+        scanned = _scan_packets(container, stream, progress)
+    if scanned is None:
+        return None
+    pts, last_key = scanned
+
+    with av.open(path) as container:
+        stream = _first_video_stream(container)
+        first = next(_decoded_frames(container, stream), None)
+        if first is None or first.pts != pts[0]:
+            return None
+        rotation = _rotation_quadrant(first)
+        container.seek(last_key, stream=stream, backward=True, any_frame=False)
+        tail = sorted(
+            int(f.pts)
+            for f in _decoded_frames(container, stream)
+            if f.pts is not None and f.pts >= last_key
+        )
+    if tail != pts[pts >= last_key].tolist():
+        return None
+
+    if rotation % 2:
+        width, height = height, width
+    return VideoIndex(
+        path=os.path.abspath(path),
+        width=width,
+        height=height,
+        frame_rate=frame_rate,
+        time_base=time_base,
+        rotation=rotation,
+        pts=pts,
+        fingerprints=np.zeros((0, 0), dtype=np.uint8),
+        fingerprint_size=0,
+        crop=None,
+    )
+
+
 # Cache keys: a whole-file index is (path, mtime, size, grid, crop); a range set
 # is (path, mtime, size, grid, crop, start, end). `crop` is None or (x, y, w, h).
+# Grid 0 is the packet scan, which has no fingerprints.
 _INDEX_KEY_LEN = 5
 
 
 def _any_cached(file_key):
-    """Any cached whole-file index of this file, whatever its grid or crop. Caller holds the guard."""
+    """Any cached whole-file index of this file, whatever its grid or crop. Caller holds the guard.
+
+    A decoded index wins over a packet scan: the two normally list the same
+    frames, and when they do not the decoded one is the truth.
+    """
+    scan = None
     for key in reversed(_cache):
         if len(key) == _INDEX_KEY_LEN and key[:3] == file_key:
-            return _cache[key]
-    return None
+            if _cache[key].decoded:
+                return _cache[key]
+            scan = _cache[key]
+    return scan
+
+
+def _store_index(key, index):
+    """Cache a freshly built index. Caller holds the guard.
+
+    A decoded index that disagrees with the file's packet scan retires the
+    scan and every range set that was cut by its numbering.
+    """
+    file_key = key[:3]
+    scan = _cache.get((*file_key, 0, None))
+    if index.decoded and scan is not None and not np.array_equal(scan.pts, index.pts):
+        logging.warning(
+            "The packet scan of '%s' listed %d frames and the decoder produced "
+            "%d; using the decoded index.",
+            index.path,
+            scan.frame_count,
+            index.frame_count,
+        )
+        for stale in [
+            k
+            for k in _cache
+            if k[:3] == file_key and (len(k) > _INDEX_KEY_LEN or k[3] == 0)
+        ]:
+            del _cache[stale]
+    _cache[key] = index
+    _cache.move_to_end(key)
+    _trim_cache(key)
 
 
 def _trim_cache(keep):
@@ -341,11 +493,13 @@ def _trim_cache(keep):
 def get_index(path, progress=None, fingerprint_size=None, crop=None):
     """The cached index for `path`, building it on first use.
 
-    `fingerprint_size=None` means "any size": the frame-exact paths (thumbnails,
-    the node) only need the pts, so they take whatever is cached and build at
-    the default otherwise. The search asks for a specific size (and crop) and
-    gets a fresh decode when that combination is not cached yet — that is the
-    "re-index" the panel offers for motion too fine for the default grid.
+    `fingerprint_size=None` means "any": the frame-exact paths (thumbnails,
+    the node) only need the pts, so they take whatever is cached, a packet
+    scan (`scan_index`, no decoding) when nothing is, and a decode at the
+    default grid only for files a scan cannot be trusted on. The search asks
+    for a specific size (and crop) and gets a full decode when that combination
+    is not cached yet — that is the "re-index" the panel offers for motion too
+    fine for the default grid.
 
     Concurrent requests for the same file (the UI asks for info and a thumbnail
     at once) share one build instead of decoding the file twice.
@@ -357,8 +511,22 @@ def get_index(path, progress=None, fingerprint_size=None, crop=None):
             if index is not None:
                 _cache.move_to_end((*file_key, index.fingerprint_size, index.crop))
                 return index
-            fingerprint_size = FINGERPRINT_SIZE
-            crop = None
+            scan_key = (*file_key, 0, None)
+            lock = _build_locks.setdefault(scan_key, threading.Lock())
+    if fingerprint_size is None:
+        with lock:
+            with _cache_guard:
+                index = _any_cached(file_key)
+            if index is None:
+                index = scan_index(path, progress)
+                with _cache_guard:
+                    if index is not None:
+                        _store_index(scan_key, index)
+                    _build_locks.pop(scan_key, None)
+        if index is not None:
+            return index
+        fingerprint_size = FINGERPRINT_SIZE
+        crop = None
     if crop is not None:
         base = get_index(path)  # the display size the crop is measured against
         crop = normalize_crop(base.width, base.height, crop)
@@ -377,11 +545,17 @@ def get_index(path, progress=None, fingerprint_size=None, crop=None):
         if index is None:
             index = build_index(path, progress, fingerprint_size, crop)
             with _cache_guard:
-                _cache[key] = index
-                _cache.move_to_end(key)
-                _trim_cache(key)
+                _store_index(key, index)
                 _build_locks.pop(key, None)
     return index
+
+
+def get_decoded_index(path, progress=None):
+    """An index whose pts come from decoded frames, building one if only a scan is cached."""
+    index = cached_index(path)
+    if index is not None and index.decoded:
+        return index
+    return get_index(path, progress, FINGERPRINT_SIZE)
 
 
 def build_range_fingerprints(path, index, start, end, fingerprint_size, crop=None):
@@ -763,6 +937,11 @@ def decode_range(path, start, end, crop=None, index=None, progress=None, order=N
         for i, decoded in _frames_from(container, stream, index, start):
             if i >= end:
                 break
+            if not index.decoded and decoded.pts != index.pts[i]:
+                raise IndexMismatch(
+                    f"Frame {i} of '{path}' decoded with pts {decoded.pts}, not "
+                    f"the {int(index.pts[i])} its packets listed"
+                )
             rows = [i - start] if rows_for is None else rows_for.get(i - start)
             if rows:
                 rgb = _to_rgb(decoded, index.rotation)[y : y + h, x : x + w]
@@ -774,7 +953,7 @@ def decode_range(path, start, end, crop=None, index=None, progress=None, order=N
                 progress(filled, count)
 
     if filled != count:
-        raise ValueError(
+        raise (ValueError if index.decoded else IndexMismatch)(
             f"Decoded {filled} of the {count} requested frames from '{path}'"
         )
     return out
