@@ -204,12 +204,3 @@ class LoadGifAsVideo:
         if not folder_paths.exists_annotated_filepath(file):
             return f"Invalid animation file: {file}"
         return True
-
-
-NODE_CLASS_MAPPINGS = {
-    "LoadGifAsVideo": LoadGifAsVideo,
-}
-
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "LoadGifAsVideo": "Load GIF as Video",
-}

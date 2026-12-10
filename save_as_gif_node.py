@@ -607,12 +607,3 @@ class SaveAsGif:
             },
             "result": (torch.from_numpy(result.astype(np.float32) / 255.0), info),
         }
-
-
-NODE_CLASS_MAPPINGS = {
-    "SaveAsGif": SaveAsGif,
-}
-
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "SaveAsGif": "Save as GIF",
-}

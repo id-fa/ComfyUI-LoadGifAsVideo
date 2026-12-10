@@ -255,12 +255,3 @@ class NearestAspectRatio:
         notes = [name for name, on in (("exact", exact), ("swapped", swap)) if on]
         summary = f"{size} → {label}" + (f" ({', '.join(notes)})" if notes else "")
         return {"ui": {"text": (summary,)}, "result": (value, label)}
-
-
-NODE_CLASS_MAPPINGS = {
-    "NearestAspectRatio": NearestAspectRatio,
-}
-
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "NearestAspectRatio": "Nearest Aspect Ratio",
-}

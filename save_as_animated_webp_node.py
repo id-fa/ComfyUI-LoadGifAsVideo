@@ -417,12 +417,3 @@ class SaveAsAnimatedWebP:
             },
             "result": (torch.from_numpy(result.astype(np.float32) / 255.0), info),
         }
-
-
-NODE_CLASS_MAPPINGS = {
-    "SaveAsAnimatedWebP": SaveAsAnimatedWebP,
-}
-
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "SaveAsAnimatedWebP": "Save as Animated WebP",
-}

@@ -1,43 +1,29 @@
-from .load_gif_as_video_node import (
-    NODE_CLASS_MAPPINGS as _GIF_CLASSES,
-    NODE_DISPLAY_NAME_MAPPINGS as _GIF_NAMES,
-)
-from .loop_video_node import (
-    NODE_CLASS_MAPPINGS as _LOOP_CLASSES,
-    NODE_DISPLAY_NAME_MAPPINGS as _LOOP_NAMES,
-)
-from .save_as_gif_node import (
-    NODE_CLASS_MAPPINGS as _SAVE_CLASSES,
-    NODE_DISPLAY_NAME_MAPPINGS as _SAVE_NAMES,
-)
-from .save_as_animated_webp_node import (
-    NODE_CLASS_MAPPINGS as _WEBP_CLASSES,
-    NODE_DISPLAY_NAME_MAPPINGS as _WEBP_NAMES,
-)
-from .load_video_trim_node import (
-    NODE_CLASS_MAPPINGS as _TRIM_CLASSES,
-    NODE_DISPLAY_NAME_MAPPINGS as _TRIM_NAMES,
-)
-from .aspect_ratio_node import (
-    NODE_CLASS_MAPPINGS as _RATIO_CLASSES,
-    NODE_DISPLAY_NAME_MAPPINGS as _RATIO_NAMES,
-)
+from .aspect_ratio_node import NearestAspectRatio
+from .load_gif_as_video_node import LoadGifAsVideo
+from .load_video_trim_node import LoadVideoTrim
+from .loop_video_node import LoopVideo
+from .save_as_animated_webp_node import SaveAsAnimatedWebP
+from .save_as_gif_node import SaveAsGif
 
+# Written out as literals, here and nowhere else, so that a scanner that reads
+# the source without importing it (ComfyUI-Manager's node list crawler) finds
+# every node name in one place.
 NODE_CLASS_MAPPINGS = {
-    **_GIF_CLASSES,
-    **_LOOP_CLASSES,
-    **_SAVE_CLASSES,
-    **_WEBP_CLASSES,
-    **_TRIM_CLASSES,
-    **_RATIO_CLASSES,
+    "LoadGifAsVideo": LoadGifAsVideo,
+    "LoopVideo": LoopVideo,
+    "SaveAsGif": SaveAsGif,
+    "SaveAsAnimatedWebP": SaveAsAnimatedWebP,
+    "LoadVideoTrim": LoadVideoTrim,
+    "NearestAspectRatio": NearestAspectRatio,
 }
+
 NODE_DISPLAY_NAME_MAPPINGS = {
-    **_GIF_NAMES,
-    **_LOOP_NAMES,
-    **_SAVE_NAMES,
-    **_WEBP_NAMES,
-    **_TRIM_NAMES,
-    **_RATIO_NAMES,
+    "LoadGifAsVideo": "Load GIF as Video",
+    "LoopVideo": "Loop Video",
+    "SaveAsGif": "Save as GIF",
+    "SaveAsAnimatedWebP": "Save as Animated WebP",
+    "LoadVideoTrim": "Load Video (Trim & Loop Assist)",
+    "NearestAspectRatio": "Nearest Aspect Ratio",
 }
 
 # Four scripts. `save_as_gif_preview.js` exists only because `SaveAsGif` and

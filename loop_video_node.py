@@ -122,12 +122,3 @@ class LoopVideo:
                 torch.from_numpy(speed_baked_indices(count, source_length, speed))
             ]
         return (video, batch)
-
-
-NODE_CLASS_MAPPINGS = {
-    "LoopVideo": LoopVideo,
-}
-
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "LoopVideo": "Loop Video",
-}

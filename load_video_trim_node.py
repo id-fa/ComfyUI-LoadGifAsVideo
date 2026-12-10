@@ -551,12 +551,3 @@ def _register_routes():
 
 
 _register_routes()
-
-
-NODE_CLASS_MAPPINGS = {
-    "LoadVideoTrim": LoadVideoTrim,
-}
-
-NODE_DISPLAY_NAME_MAPPINGS = {
-    "LoadVideoTrim": "Load Video (Trim & Loop Assist)",
-}
