@@ -113,27 +113,64 @@ def _encode(pages, durations, loop_count, lossless, quality, method):
     return buffer.getvalue()
 
 
-def _read_back(path, count, canvas_w, canvas_h, progress=None):
+def _read_back(path, durations, canvas_w, canvas_h, progress=None):
     """The written file decoded to a uint8 [N, H, W, 3] batch, alpha composited on black.
 
     This is what the `images` output shows: under `lossless` it is the input
     frames bit for bit, under lossy it is what the file actually looks like,
     which is the thing worth comparing `quality` settings on. Transparent bars
     come back as black, the way they do from the GIF node.
+
+    The file can hold fewer frames than were handed to the encoder: libwebp
+    folds a frame that does not differ from the one before it (exactly under
+    lossless, within a quality-dependent tolerance under lossy) into that
+    frame's duration. Which frames it folded is not reported, but the durations
+    say so: a stored frame lasts as long as the run of written frames it stands
+    for, so each stored frame is repeated across that run and the batch keeps
+    one row per written frame. Returns the batch and the stored frame count.
     """
+    count = len(durations)
     result = np.empty((count, canvas_h, canvas_w, 3), dtype=np.uint8)
     with Image.open(path) as image:
         held = getattr(image, "n_frames", 1)
-        if held != count:
+        if held > count:
             raise RuntimeError(f"Wrote {count} frames but the file holds {held}")
-        for i in range(count):
-            image.seek(i)
+        row = 0
+        for stored in range(held):
+            image.seek(stored)
             page = np.asarray(image.convert("RGBA"), dtype=np.uint16)
             alpha = page[..., 3:4]
-            result[i] = ((page[..., :3] * alpha + 127) // 255).astype(np.uint8)
+            rgb = ((page[..., :3] * alpha + 127) // 255).astype(np.uint8)
+            if held == count:
+                span = 1
+            elif stored == held - 1:
+                # The last one stands for whatever is left. It has to be read
+                # this way when every frame was the same: the file is then a
+                # still image and carries no duration at all.
+                span = count - row
+            else:
+                # `duration` is only filled in once the frame is loaded, which
+                # the convert above did.
+                left = int(image.info.get("duration", 0))
+                span = 0
+                while row + span < count and (span == 0 or left > 0):
+                    left -= durations[row + span]
+                    span += 1
+                if left != 0:
+                    raise RuntimeError(
+                        f"Wrote {count} frames but the file holds {held}, and "
+                        f"the duration of frame {stored} does not say which "
+                        "ones were merged"
+                    )
+            result[row : row + span] = rgb
+            row += span
             if progress is not None:
-                progress(i + 1, count)
-    return result
+                progress(row, count)
+        if row != count:
+            raise RuntimeError(
+                f"Wrote {count} frames but the {held} in the file account for {row}"
+            )
+    return result, held
 
 
 class SaveAsAnimatedWebP:
@@ -347,13 +384,16 @@ class SaveAsAnimatedWebP:
         written = len(data)
         # What the viewer will see, not what the encoder was handed: under lossy
         # the two differ, and the difference is the thing `quality` is tuned on.
-        result = _read_back(path, count, canvas_w, canvas_h, progress.stage(count))
+        result, held = _read_back(
+            path, durations, canvas_w, canvas_h, progress.stage(count)
+        )
+        merged = f" ({held} stored, repeats merged)" if held != count else ""
 
         info = "\n".join(
             [
                 file,
                 f"{written / 1024:,.1f} KB ({written:,} bytes)",
-                f"{count} frames · {canvas_w}×{canvas_h} · "
+                f"{count} frames{merged} · {canvas_w}×{canvas_h} · "
                 f"{float(frame_rate):.4g} fps · {sum(durations) / 1000.0:.2f} s",
                 ("lossless" if lossless else "lossy")
                 + f" · quality {int(quality)} · method {int(method)}"
